@@ -292,7 +292,7 @@ async function main() {
       const retrievedAt = resumed?.savedAt || new Date().toISOString();
       const detail = detailResponse?.detail;
       breaker.success();
-      const canonicalShipment = resumed?.item.canonicalShipment || buildCanonicalShipment({ detail, row, trackingNumber: pin });
+      const canonicalShipment = resumed?.item.canonicalShipment || buildCanonicalShipment({ detail, row, trackingNumber: pin, sourceFormFieldsAuthoritative: row.__carryForward !== true });
       const service = { recognized: Boolean(canonicalShipment.serviceCode), source: canonicalShipment.serviceProvenance, normalizedService: canonicalShipment.serviceName };
       const semantics = resumed?.semantics || evaluateTrackingSemantics({ detail, service, canonicalShipment, stateModified: false });
       const classificationInput = buildClassificationInput(canonicalShipment, claimSettings());

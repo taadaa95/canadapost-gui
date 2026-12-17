@@ -118,7 +118,7 @@ function complete(trackingNumber, status) {
     fs.mkdirSync(blockedDirectory);
     assert.throws(() => service.createRunSnapshot(dbPath, [{
       recordId: initialByTracking[numbers.unresolved].recordId,
-      evidenceHash: initialByTracking[numbers.unresolved].evidenceHash
+      evidenceHash: initialByTracking[numbers.unresolved].evidenceHash, submissionDataHash: initialByTracking[numbers.unresolved].submissionDataHash
     }], {
       csvPath: path.join(blockedDirectory, 'worker.csv'),
       snapshotPath: path.join(blockedDirectory, 'snapshot.json')
@@ -133,7 +133,7 @@ function complete(trackingNumber, status) {
 
     assert.throws(() => service.createRunSnapshot(dbPath, [{
       recordId: initialByTracking[numbers.tombstoned].recordId,
-      evidenceHash: initialByTracking[numbers.tombstoned].evidenceHash
+      evidenceHash: initialByTracking[numbers.tombstoned].evidenceHash, submissionDataHash: initialByTracking[numbers.tombstoned].submissionDataHash
     }], {
       csvPath: path.join(root, 'tombstone.csv'),
       snapshotPath: path.join(root, 'tombstone.json')
@@ -145,7 +145,7 @@ function complete(trackingNumber, status) {
     const raceAttemptId = claimDb.beginClaimAttempt(dbPath, { trackingNumber: numbers.executable });
     assert.throws(() => service.createRunSnapshot(dbPath, [{
       recordId: executableItem.recordId,
-      evidenceHash: executableItem.evidenceHash
+      evidenceHash: executableItem.evidenceHash, submissionDataHash: executableItem.submissionDataHash
     }], {
       csvPath: path.join(root, 'race.csv'),
       snapshotPath: path.join(root, 'race.json')

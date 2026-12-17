@@ -71,7 +71,8 @@
       pruneSelection();
       return items.filter(item => isExecutable(item) && selected.has(Number(item.recordId))).map(item => ({
         recordId: Number(item.recordId),
-        evidenceHash: String(item.evidenceHash || '')
+        evidenceHash: String(item.evidenceHash || ''),
+        submissionDataHash: String(item.submissionDataHash || '')
       }));
     }
 

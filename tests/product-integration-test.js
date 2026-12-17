@@ -171,6 +171,26 @@ async function main() {
       'terminal shipments require no repeated tracking request',
     );
     assert.equal(third.summary.eligibleLateCount, 2);
+    const queue = require('../lib/step3-queue-service');
+    const csv = path.join(root, 'tracking.csv');
+    const writeRows = rows => fs.writeFileSync(csv, 'Tracking PIN,Shipment Date,Destination Province,Reference #,Destination Postal Code\n' +
+      rows.map(([pin, ref, postal]) => [pin, '2026-06-01', 'ON', ref, postal].join(',')).join('\n') + '\n');
+    const A = 'SYNTHETIC00A', B = 'SYNTHETIC00B', C = 'SYNTHETIC00C';
+    writeRows([[A, 'INV-A', 'H2Z1E8'], [B, 'INV-B', 'H2Z1E8'], [C, 'INV-C', 'H2Z1E8']]);
+    assert.equal((await run()).code, 0);
+    assert.equal(queue.previewCandidates(file).count, 3, 'fresh form fields on previously cached deliveries must be authoritative');
+    writeRows([[A, '', 'H2Z1E8'], [B, 'INV-B2', ''], [C, '', '']]);
+    assert.equal((await run()).code, 0);
+    const invalid = queue.previewCandidates(file);
+    assert.equal(invalid.count, 0, 'blank fresh form fields must clear stale values');
+    assert.equal(invalid.invalidItems.length, 3, JSON.stringify(invalid));
+    assert(invalid.invalidItems.every(item => item.submissionIssueCodes.length));
+    writeRows([[A, 'INV-A2', 'H1A1A1'], [B, 'INV-B2', 'H1A1A1'], [C, 'INV-C2', 'H1A1A1']]);
+    assert.equal((await run()).code, 0);
+    const corrected = queue.previewCandidates(file);
+    assert.equal(corrected.count, 3);
+    assert(corrected.items.every(item => item.postalCode === 'H1A1A1' && item.referenceNumber.endsWith('2')));
+    assert(corrected.items.every(item => item.originalExpectedDeliveryDate === '2026-06-05'));
     const incomplete = db.startRun(file, 'tracking');
     const old = db.currentClassification(file, 'SYNTHETIC00A');
     const badInput = {

@@ -244,6 +244,7 @@
             </div>
             <div class="step-actions step-execution-controls step1-primary-actions">
               <button id="importEstHistory" class="success step-execution-control" type="button" data-i18n="step1.start"></button>
+              <button id="discardTrackingCheckpoint" class="secondary step-execution-control" type="button" hidden data-i18n="step2.discardButton"></button>
               <button id="forceStopStep1" class="danger step-execution-control" type="button" data-force-stop="step1" data-i18n="step1.stop"></button>
             </div>
           </div>
@@ -366,6 +367,7 @@
             <h2 style="margin:0;" data-i18n="step3.liveLog"></h2>
             <div class="live-log-actions"><button id="step3JumpLatest" class="secondary jump-latest" type="button" hidden data-i18n="log.jumpLatest"></button><button id="openStep3Diagnostics" class="secondary compact-button" type="button" data-i18n="diagnostics.openDetailed"></button></div>
           </div>
+          <p id="step3OutcomeCounts" role="status" aria-live="polite" hidden></p>
           <div id="step3Log" class="log" role="log" aria-live="polite" aria-relevant="additions"></div>
         </div>
         </div>

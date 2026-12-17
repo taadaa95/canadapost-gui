@@ -46,19 +46,26 @@ function candidate(database, pin, fields = {}) {
 
 function testOutcomes() {
   const statuses = [
+    ['Your ticket number CP-1234567 is invalid.', 'unknown'],
+    ['Ticket number: CP-1234567 was not created.', 'unknown'],
+    ['Saisissez votre numéro de confirmation : CP-1234567', 'unknown'],
+    ['La demande n’a pas été soumise. Numéro de confirmation : CP-1234567', 'unknown'],
+    ['Have you already received a refund request for this package?', 'unknown'],
+    ['A refund request for this package has already been submitted?', 'unknown'],
+    ['Votre demande a été soumise. Numéro de confirmation : CP-1234567 est invalide.', 'unknown'],
     ['Your ticket number will be emailed to you.', 'unknown'],
     ['Your confirmation number should arrive shortly.', 'unknown'],
     ['Ticket number pending', 'unknown'],
     ['Submit a refund request for this package.', undefined],
     ['Enter your ticket number: CP-1234567', 'unknown'],
     ['Previous ticket number: CP-1234567', 'unknown'],
-    ['If an inquiry of this type already exists for this tracking number, contact support.', undefined],
+    ['If an inquiry of this type already exists for this tracking number, contact support.', 'unknown'],
     ['Confirmation number: 000000', 'unknown'],
     ['Confirmation number: CP-1234567. Confirmation number: CP-7654321', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567. Something went wrong.', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567. An inquiry of this type already exists for this tracking number.', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567', 'submitted'],
-    ['Confirmation # ABCD-9988', 'submitted'],
+    ['Confirmation # ABCD-9988', 'unknown'],
     ['Your request was submitted. Confirmation number: QA-12345', 'submitted'],
     ['An inquiry or refund request already exists for this tracking number.', 'already_submitted'],
     ['This shipment is not eligible for an on-time delivery refund.', 'rejected'],
@@ -160,13 +167,28 @@ function testReadiness() {
   assert.equal(preview.invalidItems[0].executable, false);
   assert(preview.invalidItems.every(item => item.submissionIssueCodes.length > 0));
   const destination = { csvPath: path.join(root, 'worker.csv'), snapshotPath: path.join(root, 'snapshot.json') };
-  assert.throws(() => queue.createRunSnapshot(database, [{ recordId: preview.invalidItems[0].recordId, evidenceHash: preview.invalidItems[0].evidenceHash }], destination, { now: '2026-06-05' }), error => error.code === 'STEP3_REFERENCE_INVALID');
-  const snapshot = queue.createRunSnapshot(database, preview.items.map(({ recordId, evidenceHash }) => ({ recordId, evidenceHash })), destination, { now: '2026-06-05' });
+  assert.throws(() => queue.createRunSnapshot(database, [{ recordId: preview.invalidItems[0].recordId, evidenceHash: preview.invalidItems[0].evidenceHash, submissionDataHash: preview.invalidItems[0].submissionDataHash }], destination, { now: '2026-06-05' }), error => error.code === 'STEP3_REFERENCE_INVALID');
+  const selected = preview.items[0];
+  assert.throws(() => queue.createRunSnapshot(database, [{ recordId: selected.recordId, evidenceHash: selected.evidenceHash }], destination), error => error.code === 'STEP3_FORM_CHANGED');
+  for (const [field, value] of [['reference_number', 'UNREVIEWED'], ['destination_postal_code', 'H1A1A1']]) {
+    db.withDatabase(database, c => c.prepare(`UPDATE shipments SET ${field}=? WHERE tracking_number=?`).run(value, selected.trackingNumber));
+    assert.throws(() => queue.createRunSnapshot(database, [selected], destination), error => error.code === 'STEP3_FORM_CHANGED');
+    db.withDatabase(database, c => c.prepare(`UPDATE shipments SET ${field}=? WHERE tracking_number=?`).run(field === 'reference_number' ? selected.referenceNumber : selected.postalCode, selected.trackingNumber));
+  }
+  const snapshot = queue.createRunSnapshot(database, preview.items.map(({ recordId, evidenceHash, submissionDataHash }) => ({ recordId, evidenceHash, submissionDataHash })), destination, { now: '2026-06-05' });
   const row = readClaimsCsv(snapshot.csvPath).rows[0];
   assert.equal(submissionReadiness(row).ready, true);
   assert.equal(JSON.parse(fs.readFileSync(snapshot.snapshotPath)).items[0].submissionDataHash, submissionReadiness(row).formHash);
   assert.notEqual(submissionReadiness({ ...row, 'Reference #': 'ALTERED' }).formHash, submissionReadiness(row).formHash);
+  db.withDatabase(database, c => c.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run('AFTER-SNAPSHOT', selected.trackingNumber));
+  assert.throws(() => db.verifyReviewedFormData(database, selected.trackingNumber, selected.submissionDataHash), error => error.code === 'STEP3_FORM_CHANGED');
+  assert.throws(() => db.beginClaimAttempt(database, { trackingNumber: selected.trackingNumber, submissionDataHash: selected.submissionDataHash }), error => error.code === 'STEP3_FORM_CHANGED');
   assert.equal(db.listClaimHistory(database).length, 0);
+  db.withDatabase(database, c => c.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run(selected.referenceNumber, selected.trackingNumber));
+  const attempt = db.beginClaimAttempt(database, { trackingNumber: selected.trackingNumber, submissionDataHash: selected.submissionDataHash });
+  db.withDatabase(database, c => c.prepare('UPDATE shipments SET destination_postal_code=? WHERE tracking_number=?').run('H1A1A1', selected.trackingNumber));
+  assert.throws(() => db.markFinalActionPending(database, attempt, selected.submissionDataHash), error => error.code === 'STEP3_FORM_CHANGED');
+  db.completeClaimAttempt(database, attempt, { status: 'failed' });
   assert.equal(submissionReadiness({ 'Tracking PIN': 'SYN-123', 'Reference #': '  ', 'Destination Postal Code': 'K1A0B1' }).ready, false);
 }
 
@@ -200,6 +222,12 @@ function testCheckpoint() {
     assert.equal(new TrackingCheckpoint(file, binding).get(payload.pin), null);
     assert.equal(hasUsableCheckpoint(file), false);
   }
+  fs.writeFileSync(file, '{');
+  for (let i = 0; i < 2; i++) assert.throws(() => new TrackingCheckpoint(file, binding), SyntaxError);
+  assert.equal(hasUsableCheckpoint(file), false);
+  fs.writeFileSync(file, JSON.stringify({ ...body, checksum: 'invalid' }));
+  assert.throws(() => new TrackingCheckpoint(file, binding), /integrity/);
+  assert.equal(hasUsableCheckpoint(file), false);
   Date.now = realNow;
 }
 
@@ -293,6 +321,68 @@ async function testBackups() {
   assert(db.integrityCheck(database).ok);
 }
 
+async function testMigratedHistoryRestore() {
+  const database = path.join(root, 'migration-history.sqlite');
+  const dataDir = path.join(root, 'migration-evidence'); fs.mkdirSync(dataDir);
+  profile.bindIdentity(database, identity, true);
+  const pin = '9900000000000019';
+  candidate(database, pin);
+  for (let i = 0; i < 2; i++) db.completeClaimAttempt(database, db.beginClaimAttempt(database, { trackingNumber: pin }), { status: 'failed' });
+  const attempt = db.beginClaimAttempt(database, { trackingNumber: pin });
+  db.markFinalActionPending(database, attempt);
+  const evidence = path.join(dataDir, 'claim-submitted-row-1-test.txt'); fs.writeFileSync(evidence, 'synthetic ticket');
+  db.completeClaimAttempt(database, attempt, { status: 'submitted', confirmationNumber: 'QA-12345', textPath: evidence });
+  const verifiedPin = '9900000000000020', unresolvedPin = '9900000000000021';
+  db.upsertShipment(database, { trackingNumber: verifiedPin });
+  const verifiedAttempt = db.beginClaimAttempt(database, { trackingNumber: verifiedPin });
+  db.markFinalActionPending(database, verifiedAttempt);
+  db.completeClaimAttempt(database, verifiedAttempt, { status: 'unknown' });
+  db.reconcileAttempt(database, verifiedAttempt, 'submitted', 'Verified synthetic submitted claim.', 'QA-98765', { verified: true });
+  db.upsertShipment(database, { trackingNumber: unresolvedPin });
+  const unresolved = db.beginClaimAttempt(database, { trackingNumber: unresolvedPin });
+  db.markFinalActionPending(database, unresolved);
+  db.completeClaimAttempt(database, unresolved, { status: 'unknown' });
+  const opts = { dbPath: database, dataDir, config: identity, appVersion: '0.4.8', password: passphrase, tempDirectory: root };
+  const modern = path.join(root, 'pre-migration.cpcrbackup');
+  await encrypted.createEncryptedBackup({ ...opts, destination: modern });
+  db.withDatabase(database, c => c.exec('ALTER TABLE claim_attempts DROP COLUMN submission_stage; PRAGMA user_version=9;'));
+  // Snapshot the actual v9 schema before any application open can migrate it.
+  const original = path.join(root, 'schema9-original.sqlite');
+  const raw = new (require('node:sqlite').DatabaseSync)(database);
+  raw.prepare('VACUUM INTO ?').run(original); raw.close();
+  const { unzipSync, zipSync, strFromU8, strToU8 } = require('fflate');
+  const zip = unzipSync(encrypted.decodeEncryptedBuffer(fs.readFileSync(modern), passphrase).plaintext);
+  zip['database/app.sqlite'] = new Uint8Array(fs.readFileSync(original));
+  const manifest = JSON.parse(strFromU8(zip['manifest.json'])); manifest.databaseSchemaVersion = 9; manifest.appVersion = '0.4.7';
+  zip['manifest.json'] = strToU8(JSON.stringify(manifest));
+  const v9 = path.join(root, 'schema9-original.cpcrbackup');
+  fs.writeFileSync(v9, encrypted.encodeEncryptedBuffer(zipSync(zip), passphrase));
+  await db.initializeDatabase(database);
+  const upgraded = path.join(root, 'schema10-upgraded.cpcrbackup');
+  await encrypted.createEncryptedBackup({ ...opts, destination: upgraded });
+  for (const source of [v9, upgraded]) {
+    for (const type of ['identical', 'empty', 'absent']) {
+      const target = type === 'identical' ? database : path.join(root, `restore-${path.basename(source)}-${type}.sqlite`);
+      const data = type === 'identical' ? dataDir : target + '-data'; fs.mkdirSync(data, { recursive: true });
+      if (type === 'empty') await db.initializeDatabase(target);
+      for (let i = 0; i < 2; i++) {
+        assert(encrypted.restoreEncryptedBackup({ ...opts, dbPath: target, dataDir: data, source }).ok);
+        const rows = db.withDatabase(target, c => c.prepare("SELECT a.status,a.confirmation_number,a.submission_stage FROM claim_attempts a JOIN shipments s ON s.id=a.shipment_id WHERE s.tracking_number=? ORDER BY a.id").all(pin));
+        assert.deepEqual(rows.map(row => row.status), ['unknown', 'unknown', 'submitted']);
+        assert.equal(rows[2].confirmation_number, 'QA-12345');
+        assert.equal(db.canAutomaticallyAttempt(target, pin).allowed, false);
+        assert.equal(db.latestAttemptState(target, verifiedPin).confirmation_number, 'QA-98765');
+        assert.equal(db.latestAttemptState(target, verifiedPin).status, 'submitted_manual');
+        assert.equal(db.latestAttemptState(target, unresolvedPin).status, 'unknown');
+        assert.equal(db.canAutomaticallyAttempt(target, unresolvedPin).allowed, false);
+        assert.equal(db.withDatabase(target, c => c.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE event_type='submission_reconciled'").get().n), 1);
+        assert(db.integrityCheck(target).ok);
+        assert(fs.existsSync(path.join(data, path.basename(evidence))));
+      }
+    }
+  }
+}
+
 async function testSchemaUpgrade() {
   const database = path.join(root, 'schema9.sqlite');
   const pin = '9900000000000006';
@@ -318,6 +408,7 @@ async function testSchemaUpgrade() {
     testCheckpoint();
     await testBackups();
     await testSchemaUpgrade();
+    await testMigratedHistoryRestore();
     console.log('v0.4.8 regression tests passed: outcome interpretation, workflow fault boundaries, restart, readiness, checkpoint expiry, backup history, evidence and schema migration.');
   } finally {
     Date.now = realNow;

@@ -1495,6 +1495,7 @@ function localizedStep3Error(error) {
     STEP2_RUN_NOT_AUTHORITATIVE: 'step3.error.step2NotAuthoritative',
     STEP3_SELECTION_EMPTY: 'step3.zeroSelectionRecovery',
     STEP3_EVIDENCE_CHANGED: 'step3.error.evidenceChanged',
+    STEP3_FORM_CHANGED: 'step3.error.formChanged',
     STEP3_TERMINAL_OUTCOME: 'step3.error.terminalOutcome',
     STEP3_UNRESOLVED_ATTEMPT: 'step3.error.unresolvedAttempt',
     STEP3_TRACKING_INVALID: 'product.STEP3_TRACKING_INVALID',
@@ -1622,7 +1623,11 @@ registerIpcHandler('tracking:discardIncomplete', async (_event, payload = {}) =>
   if (activeChild) return { ok: false, error: 'Stop the active process before discarding an incomplete Step 2 run.' };
   return operationCoordinator.run('authoritative_data_mutation', async () => {
     const result = claimDb.discardIncompleteTrackingRun(DB_PATH);
-    fs.rmSync(path.join(DATA_DIR, 'tracking-checkpoint.json'), { force: true });
+    const checkpointFile = path.join(DATA_DIR, 'tracking-checkpoint.json');
+    const removedCheckpoint = fs.existsSync(checkpointFile);
+    fs.rmSync(checkpointFile, { force: true });
+    fs.rmSync(checkpointFile + '.tmp', { force: true });
+    if (removedCheckpoint && !result.discarded) return { ok: true, removedCheckpoint, messageKey: 'step2.discarded', message: 'Incomplete tracking checkpoint was discarded; completed history was preserved.' };
     if (!result.discarded) return { ok: true, ...result, messageKey: 'step2.noIncomplete', message: 'No incomplete Step 2 run was found.' };
     const fileRestore = restorePreviousTextFiles(path.join(DATA_DIR, 'tracking-runs', `run-${result.runId}`), DATA_DIR);
     return {
@@ -1787,6 +1792,7 @@ registerIpcHandler('config:load', () => {
     reconciliationCount: claimDb.listReconciliation(DB_PATH, 10000).length,
     hasTrackingCsv: fs.existsSync(path.join(DATA_DIR, 'tracking.csv')),
     hasTrackingCheckpoint: fs.existsSync(path.join(DATA_DIR, 'tracking-checkpoint.json')),
+    hasUsableTrackingCheckpoint: require('./lib/tracking-checkpoint').hasUsableCheckpoint(path.join(DATA_DIR, 'tracking-checkpoint.json')),
     hasClaimsCsv: fs.existsSync(path.join(DATA_DIR, 'claims.csv')),
     hasUserIni: fs.existsSync(path.join(DATA_DIR, 'user.ini')) || fs.existsSync(path.join(ROOT, 'user.ini')),
     hasTrackingApiCredentials: storage.trackingApiCredentialsStored(),
@@ -2845,16 +2851,17 @@ registerIpcHandler('submit:run', async (_event, rawOptions = {}) => {
       const counts = {
         total: Number(summary.total || 0),
         success: Number(summary.succeeded || summary.dryRunReady || 0),
-        warning: Number(summary.alreadySubmitted || 0) + Number(summary.rejected || 0),
+        warning: Number(summary.alreadySubmitted || 0) + Number(summary.rejected || 0) + Number(summary.unknown || 0),
         failure: Number(summary.failed || (submitResult.ok ? 0 : 1))
       };
-      claimDb.finishRun(DB_PATH, submitRunId, submitResult.ok ? 'complete' : 'failed', counts, summary);
+      const status = submitResult.ok ? (summary.unknown ? 'complete_with_warnings' : 'complete') : 'failed';
+      claimDb.finishRun(DB_PATH, submitRunId, status, counts, summary);
       if (!submitResult.ok) {
         emit('run', { status: 'failed', messageKey: 'event.submit.stageFailed', messageValues: { code: submitResult.code }, message: `Submit stage failed with code ${submitResult.code}.`, logPath });
         return;
       }
 
-      emit('run', { status: 'complete', messageKey: 'event.submit.claimComplete', message: 'Claim submission complete.', logPath });
+      emit('run', { status, messageKey: summary.unknown ? 'event.submit.unknownInstruction' : 'event.submit.claimComplete', message: summary.unknown ? 'Outcome unknown. Verify before retrying.' : 'Claim submission complete.', logPath });
     } catch (error) {
       appendStep3ElectronDiagnostic('submission-run-error', { message: error.message, stack: error.stack });
       activeStep3DiagnosticsDir = '';

@@ -12,7 +12,7 @@ const { Step3Diagnostics, sanitizeUrl } = require('../lib/step3/diagnostics');
 const { isAllowedCanadaPostUrl, portalUrl } = require('../lib/origin-policy');
 const { faultPoint } = require('../lib/fault-injection');
 const { assertBuiltInBrowserMode, waitForExactPageTarget } = require('../lib/step3/browser-handshake');
-const { extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
+const { confirmationNumbers, extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
 const { isFinalSubmissionLabel } = require('../lib/step3/form');
 const { automationError } = require('../lib/step3/safety');
 const lifecycle = require('../lib/step3/submission-lifecycle');
@@ -32,7 +32,8 @@ function diag(level, category, action, details = {}, options = {}) {
 function emit(type, payload = {}) {
   process.stdout.write(JSON.stringify({ type, ...payload }) + '\n');
   if (diagnostics && !['diagnostics_started', 'diagnostics_complete'].includes(type)) {
-    diagnostics.record(type === 'error' || type === 'claim_error' ? 'error' : 'info', 'worker-event', type, payload, { critical: type === 'error' || type === 'claim_error' });
+    try { diagnostics.record(type === 'error' || type === 'claim_error' ? 'error' : 'info', 'worker-event', type, payload, { critical: type === 'error' || type === 'claim_error' }); }
+    catch (_) { /* an optional diagnostic write cannot invalidate a persisted outcome */ }
   }
 }
 
@@ -1898,7 +1899,13 @@ async function collectOutcomeText(page) {
   for (const frame of page.frames()) {
     if (frame !== page.mainFrame()) {
       const element = await frame.frameElement().catch(() => null);
-      if (!element || !(await element.isVisible().catch(() => false))) continue;
+      if (!element || !(await element.isVisible().catch(() => false)) || !(await element.evaluate(node => {
+        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+          const style = getComputedStyle(ancestor);
+          if (ancestor.hidden || ancestor.inert || ancestor.getAttribute('aria-hidden') === 'true' || Number(style.opacity) === 0 || style.visibility === 'hidden') return false;
+        }
+        return true;
+      }).catch(() => false))) continue;
     }
     const text = await frame.evaluate(() => {
       const visible = new WeakMap();
@@ -1954,8 +1961,9 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
     // Identical visible text or a previously visible outcome is not proof that
     // this final action created a new ticket.
     const candidate = classifyClaimOutcome(lastText);
+    const staleIdentifier = candidate?.confirmationNumber && confirmationNumbers(baselineText, { includeContext: false }).includes(candidate.confirmationNumber);
     const baseline = classifyClaimOutcome(baselineText);
-    const outcome = lastText !== baselineText && candidate && !(baseline &&
+    const outcome = lastText !== baselineText && candidate && !staleIdentifier && !(baseline &&
       candidate.status === baseline.status &&
       candidate.confirmationNumber === baseline.confirmationNumber) ? candidate : null;
     if (outcome && outcome.errorCode !== 'CONFIRMATION_NUMBER_MISSING') {
@@ -2160,13 +2168,6 @@ async function processClaim(page, claim, index, total, options = {}) {
 
     if (outcome.status === 'submitted') {
       const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-submitted', claim._csvRowNumber, outcome.pageText);
-      emit('claim_submitted', {
-        row: claim._csvRowNumber,
-        trackingNumber,
-        message: outcome.message,
-        screenshotPath: artifacts.screenshotPath,
-        textPath: artifacts.textPath
-      });
       return {
         ok: true,
         status: 'submitted',
@@ -2183,13 +2184,6 @@ async function processClaim(page, claim, index, total, options = {}) {
 
     if (outcome.status === 'already_submitted') {
       const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-already-submitted', claim._csvRowNumber, outcome.pageText);
-      emit('claim_already_submitted', {
-        row: claim._csvRowNumber,
-        trackingNumber,
-        message: outcome.message,
-        screenshotPath: artifacts.screenshotPath,
-        textPath: artifacts.textPath
-      });
       return {
         ok: false,
         status: 'already_submitted',
@@ -2208,14 +2202,6 @@ async function processClaim(page, claim, index, total, options = {}) {
     const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, rejected ? 'claim-rejected' : 'claim-error', claim._csvRowNumber, outcome.pageText, 2600);
     const returnedReason = outcome.reason || '';
     const errorMessage = [outcome.message, returnedReason ? `Returned reason: ${returnedReason}` : '', outcome.pageText ? `Page text saved to ${artifacts.textPath}` : ''].filter(Boolean).join(' ');
-    emit(rejected ? 'claim_rejected' : 'claim_error', {
-      row: claim._csvRowNumber,
-      trackingNumber,
-      message: errorMessage,
-      reason: returnedReason,
-      screenshotPath: artifacts.screenshotPath,
-      textPath: artifacts.textPath
-    });
     return {
       ok: false,
       status: outcome.status || 'failed',
@@ -2238,14 +2224,6 @@ async function processClaim(page, claim, index, total, options = {}) {
     const classified = finalActionDispatched
       ? { status: 'unknown', errorCode: 'RECONCILIATION_REQUIRED' }
       : { ...classifyAutomationFailure(error, pageText, lastUrl), status: 'failed' };
-    emit('claim_error', {
-      row: claim._csvRowNumber,
-      trackingNumber,
-      message: error.message,
-      errorCode: classified.errorCode,
-      screenshotPath: artifacts.screenshotPath,
-      textPath: artifacts.textPath
-    });
     return {
       ok: false,
       status: classified.status,
@@ -2434,6 +2412,11 @@ async function main() {
         continue;
       }
       const trackingNumber = required(claim, 'Tracking PIN');
+      try { claimDb.verifyReviewedFormData(dbPath, trackingNumber, snapshotItem.submissionDataHash); }
+      catch (error) {
+        emit('claim_revalidation_blocked', { row: claim._csvRowNumber, trackingNumber, reason: error.code });
+        continue;
+      }
       const policyClaim = claimQueue.claimInputFromRow(claim, policySettings());
       const revalidation = revalidateQueueItem({
         snapshot: queueSnapshot,
@@ -2443,7 +2426,7 @@ async function main() {
         options: { asOf: new Date().toISOString(), classificationTimestamp: new Date().toISOString() }
       });
       const currentClassification = revalidation.current || null;
-      if (currentClassification) claimDb.recordClassification(dbPath, trackingNumber, currentClassification, policyClaim);
+      if (currentClassification) claimDb.recordClassification(dbPath, trackingNumber, currentClassification, policyClaim, { preserveFormFields: true });
       claimDb.recordWorkerRevalidation(dbPath, {
         snapshotId: Number(process.env.QUEUE_SNAPSHOT_ID || 0) || null,
         trackingNumber,
@@ -2472,6 +2455,7 @@ async function main() {
         dryRun,
         maxAttempts: Math.max(1, Number.parseInt(process.env.MAX_CLAIM_ATTEMPTS || '3', 10) || 3),
         trackingNumber,
+        submissionDataHash: snapshotItem.submissionDataHash,
         referenceNumber: claim['Reference #'],
         serviceCode: claim['Service Code'],
         destinationPostalCode: claim['Destination Postal Code'],
@@ -2486,7 +2470,7 @@ async function main() {
       diagnostics?.record('info', 'database', 'claim-attempt-created', { attemptId: activeAttemptId, dryRun });
       const processOptions = {
         dryRun,
-        markFinalActionPending: () => claimDb.markFinalActionPending(dbPath, activeAttemptId),
+        markFinalActionPending: () => claimDb.markFinalActionPending(dbPath, activeAttemptId, snapshotItem.submissionDataHash),
         persistOutcome: outcome => claimDb.completeClaimAttempt(dbPath, activeAttemptId, {
           ...outcome, lastUrl: outcome.lastUrl || page.url()
         })
@@ -2510,13 +2494,15 @@ async function main() {
         pageTitle: result.pageTitle || await page.title().catch(() => '')
       });
       results.push({ ...result, status: stored.status, confirmationNumber: stored.confirmation_number, ok: ['submitted', 'dry_run_ready'].includes(stored.status) });
+      const completedAttemptId = activeAttemptId;
+      activeAttemptId = null;
+      if (!dryRun) emitPersistedClaimResult(stored, result, activeTrackingNumber);
       diagnostics?.record('info', 'database', 'claim-attempt-completed', {
-        attemptId: activeAttemptId,
-        status: result.status,
+        attemptId: completedAttemptId,
+        status: stored.status,
         errorCode: result.errorCode || ''
       }, { critical: true });
-      activeAttemptId = null;
-      diagnostics?.clearClaim({ status: result.status, ok: result.ok });
+      diagnostics?.clearClaim({ status: stored.status, ok: stored.status === 'submitted' || stored.status === 'dry_run_ready' });
 
       if (i < claimsToRun.length - 1 && !stopRequested()) {
         const delayMs = Number.parseInt(process.env.BETWEEN_CLAIMS_MS || '750', 10);
@@ -2556,8 +2542,8 @@ async function main() {
       results.push({ ok: stored.status === 'submitted', status: stored.status, trackingNumber: activeTrackingNumber,
         confirmationNumber: stored.confirmation_number, error: stored.message, errorCode: stored.error_code });
       diagnostics?.clearClaim({ status: stored.status, errorCode: stored.error_code });
-    }
-    emit('claim_error', {
+      emitPersistedClaimResult(stored, { row: 'global' }, activeTrackingNumber);
+    } else emit('claim_error', {
       row: 'global',
       trackingNumber: '—',
       message,
@@ -2583,25 +2569,34 @@ async function main() {
   writeJsonAtomic(summaryPath, results);
   writeJsonAtomic(archivedSummaryPath, results);
 
-  const { succeeded, dryRunReady, alreadySubmitted, rejected, failed } = summarizeClaimResults(results);
-  diagnostics?.state(failed > 0 ? 'complete-with-errors' : 'complete', {
+  const { succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed } = summarizeClaimResults(results);
+  diagnostics?.state((failed > 0 || unknown > 0) ? 'complete-with-errors' : 'complete', {
     total: results.length,
     succeeded,
     dryRunReady,
     alreadySubmitted,
     rejected,
+    unknown,
     failed
   });
-  emit('submit_complete', { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, failed, summaryPath, dryRun });
+  emit('submit_complete', { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed, summaryPath, dryRun });
   await finalizeDiagnostics({
-    outcome: failed > 0 ? 'complete-with-errors' : 'complete',
-    counts: { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, failed },
+    outcome: (failed > 0 || unknown > 0) ? 'complete-with-errors' : 'complete',
+    counts: { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed },
     claimSummaryPath: summaryPath
   });
 
   // Approved, duplicate, rejected and dry-run-ready are ordinary business
   // outcomes. Only submission/automation errors make the worker fail.
   if (failed > 0 || runFatal) process.exitCode = 1;
+}
+
+function emitPersistedClaimResult(stored, result, trackingNumber) {
+  const type = { submitted: 'claim_submitted', already_submitted: 'claim_already_submitted', rejected: 'claim_rejected' }[stored.status] || 'claim_error';
+  // Evidence and logging must never change the recorded business outcome.
+  emit(type, { row: result.row, trackingNumber, status: stored.status, message: stored.message,
+    reason: result.reason || '', errorCode: stored.error_code,
+    screenshotPath: stored.screenshot_path, textPath: stored.text_path });
 }
 
 function finishCli(exit = code => process.exit(code), stdout = process.stdout) {
@@ -2642,6 +2637,9 @@ module.exports = {
   extractConfirmationNumber,
   isFinalSubmissionLabel,
   waitForClaimNavigationProgress,
+  collectOutcomeText,
+  waitForClaimOutcome,
+  clickCreateTicket,
   finishCli,
   openClaimBrowser,
   requireBuiltinBrowserVisibility

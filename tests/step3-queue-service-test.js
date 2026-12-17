@@ -82,7 +82,7 @@ function candidate(runId, trackingNumber, expected = '2026-06-01', delivered = '
     assert.strictEqual(controller.snapshot().selected, 0, 'queue refresh must reset selection');
     assert.throws(() => service.createRunSnapshot(dbPath, [], { csvPath: path.join(root, 'none.csv'), snapshotPath: path.join(root, 'none.json') }), /Select at least one/i);
 
-    const selected = [{ recordId: firstPreview.items[0].recordId, evidenceHash: firstPreview.items[0].evidenceHash }];
+    const selected = [{ recordId: firstPreview.items[0].recordId, evidenceHash: firstPreview.items[0].evidenceHash, submissionDataHash: firstPreview.items[0].submissionDataHash }];
     assert.throws(() => service.createRunSnapshot(dbPath, [{ ...selected[0], evidenceHash: 'a'.repeat(64) }], {
       csvPath: path.join(root, 'changed.csv'), snapshotPath: path.join(root, 'changed.json')
     }, { allowedDirectory: root }), error => error.code === 'STEP3_EVIDENCE_CHANGED');
@@ -120,7 +120,7 @@ function candidate(runId, trackingNumber, expected = '2026-06-01', delivered = '
     });
     assert.throws(() => service.createRunSnapshot(dbPath, [{
       recordId: tamperedItem.recordId,
-      evidenceHash: tamperedItem.evidenceHash
+      evidenceHash: tamperedItem.evidenceHash, submissionDataHash: tamperedItem.submissionDataHash
     }], {
       csvPath: path.join(root, 'tampered.csv'),
       snapshotPath: path.join(root, 'tampered.json')
@@ -137,7 +137,7 @@ function candidate(runId, trackingNumber, expected = '2026-06-01', delivered = '
     const attempt = claimDb.beginClaimAttempt(dbPath, { trackingNumber: '3333333333333333' });
     claimDb.completeClaimAttempt(dbPath, attempt, { status: 'submitted' });
     assert.strictEqual(service.previewCandidates(dbPath, { now: '2026-06-05' }).count, 0, 'submitted claims must disappear from preview');
-    assert.throws(() => service.createRunSnapshot(dbPath, [{ recordId: preview.items[0].recordId, evidenceHash: preview.items[0].evidenceHash }], {
+    assert.throws(() => service.createRunSnapshot(dbPath, [{ recordId: preview.items[0].recordId, evidenceHash: preview.items[0].evidenceHash, submissionDataHash: preview.items[0].submissionDataHash }], {
       csvPath: path.join(root, 'terminal.csv'), snapshotPath: path.join(root, 'terminal.json')
     }, { allowedDirectory: root }), error => error.code === 'STEP3_TERMINAL_OUTCOME');
 
@@ -147,7 +147,7 @@ function candidate(runId, trackingNumber, expected = '2026-06-01', delivered = '
     preview = service.previewCandidates(dbPath, { now: '2026-06-05' });
     claimDb.beginClaimAttempt(dbPath, { trackingNumber: '4444444444444444' });
     assert.strictEqual(service.previewCandidates(dbPath, { now: '2026-06-05' }).count, 0, 'unresolved attempts must disappear from preview');
-    assert.throws(() => service.createRunSnapshot(dbPath, [{ recordId: preview.items[0].recordId, evidenceHash: preview.items[0].evidenceHash }], {
+    assert.throws(() => service.createRunSnapshot(dbPath, [{ recordId: preview.items[0].recordId, evidenceHash: preview.items[0].evidenceHash, submissionDataHash: preview.items[0].submissionDataHash }], {
       csvPath: path.join(root, 'unresolved.csv'), snapshotPath: path.join(root, 'unresolved.json')
     }, { allowedDirectory: root }), error => error.code === 'STEP3_UNRESOLVED_ATTEMPT');
 

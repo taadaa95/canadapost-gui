@@ -2,6 +2,12 @@
 
 const assert = require('assert');
 const { chromium } = require('playwright');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const db = require('../lib/claim-database');
+const lifecycle = require('../lib/step3/submission-lifecycle');
+const worker = require('../scripts/submit-claims');
 const { createMockPortal, SCENARIOS } = require('../mock-portal/server');
 
 const TEST_TIMEOUT_MS = 120000;
@@ -30,6 +36,8 @@ const watchdog = setTimeout(() => {
 (async () => {
   const portal = createMockPortal();
   const origin = await portal.start();
+  process.env.NODE_ENV = 'test';
+  process.env.MOCK_PORTAL_ORIGIN = origin;
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
@@ -57,6 +65,32 @@ const watchdog = setTimeout(() => {
     const missing = await page.goto(`${origin}/cpc/en/support/kb/claims/late-packages.page?scenario=missing-stage`);
     assert.strictEqual(missing.status(), 200);
     assert.match(await page.locator('#ticket_open').getAttribute('href'), /stage=reference/);
+    // Exercise the exact worker click/capture functions on real local result pages,
+    // with a durable pending marker and SQLite outcome/retry assertion.
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-outcome-browser-'));
+    try {
+      for (const [i, [scenario, expected]] of [
+        ['invalid-ticket', 'unknown'], ['not-created', 'unknown'], ['fr-enter-number', 'unknown'],
+        ['fr-not-submitted', 'unknown'], ['duplicate-question', 'unknown'], ['hidden-confirmation', 'unknown'],
+        ['stale-confirmation', 'unknown'], ['success', 'submitted'], ['duplicate', 'already_submitted'],
+        ['ineligible', 'rejected'], ['rejection', 'rejected'], ['delayed-submit', 'submitted']
+      ].entries()) {
+        const file = path.join(temp, 'app.sqlite');
+        const pin = `SYNTHETIC-QA-${i}`;
+        await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
+        const baseline = await worker.collectOutcomeText(page);
+        const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+        const result = await lifecycle.runFinalSubmission({
+          click: mark => worker.clickCreateTicket(page, mark),
+          markPending: () => db.markFinalActionPending(file, id),
+          capture: () => worker.waitForClaimOutcome(page, 3500, pin, i+1, temp, baseline),
+          persist: outcome => db.completeClaimAttempt(file, id, outcome)
+        });
+        assert.equal(result.status, expected, scenario);
+        assert.equal(db.latestAttemptState(file, pin).status, expected, scenario);
+        assert.equal(db.canAutomaticallyAttempt(file, pin).allowed, false, scenario);
+      }
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
     const timeoutResponse = await page.goto(`${origin}/login?scenario=timeout`, { timeout: 100 }).catch(() => null);
     assert.strictEqual(timeoutResponse, null);
   } finally {

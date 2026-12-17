@@ -10,7 +10,8 @@ const SCENARIOS = Object.freeze([
   'disallowed-origin', 'unexpected-new-tab', 'slow-page', 'network-failure',
   'server-error', 'changed-selector', 'ambiguous-submit', 'delayed-submit',
   'browser-crash', 'worker-crash', 'missing-stage', 'rejection', 'timeout',
-  'uncertain-confirmation'
+  'uncertain-confirmation', 'invalid-ticket', 'not-created', 'fr-enter-number',
+  'fr-not-submitted', 'duplicate-question', 'hidden-confirmation', 'stale-confirmation'
 ]);
 
 function escapeHtml(value) {
@@ -71,7 +72,8 @@ function claimHtml(url, scenario) {
   if (stage === 'review') return page('Review ticket', `<form method="get" action="/claim"><input type="hidden" name="scenario" value="${escapeHtml(scenario)}"><input type="hidden" name="stage" value="final"><button type="submit">Continue</button></form>`);
   if (stage === 'final') {
     const script = `document.querySelector('button').addEventListener('click',event=>{event.preventDefault();location.href='${next('outcome')}';});`;
-    return page('Final review', '<button type="button">Create Ticket</button>', script);
+    return page('Final review', '<button type="button">Create Ticket</button>' +
+      (scenario === 'stale-confirmation' ? '<p>Previous ticket number: QA-12345</p>' : ''), script);
   }
   const outcomes = {
     success: 'Your request was submitted. Confirmation number: QA-12345',
@@ -81,12 +83,19 @@ function claimHtml(url, scenario) {
     'ambiguous-submit': 'Thank you. Your request is being processed.',
     'uncertain-confirmation': 'Thank you. Your request may have been received; confirmation is not available.',
     rejection: 'Your request was rejected and was not submitted.',
+    'invalid-ticket': 'Your ticket number CP-1234567 is invalid.',
+    'not-created': 'Ticket number: CP-1234567 was not created.',
+    'fr-enter-number': 'Saisissez votre numéro de confirmation : CP-1234567',
+    'fr-not-submitted': 'La demande n’a pas été soumise. Numéro de confirmation : CP-1234567',
+    'duplicate-question': 'Have you already received a refund request for this package?',
+    'stale-confirmation': 'Your request was submitted. Confirmation number: QA-12345',
     'worker-crash': 'Synthetic worker crash checkpoint reached.',
     'browser-crash': 'Synthetic browser crash checkpoint reached.'
   };
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
   }
+  if (scenario === 'hidden-confirmation') return page('Ticket outcome', '<p>Processing your request.</p><p style="opacity:0">Your request was submitted. Confirmation number: QA-12345</p><p hidden>An inquiry of this type already exists.</p>');
   return page('Ticket outcome', `<p role="status">${escapeHtml(outcomes[scenario] || outcomes.success)}</p>`);
 }
 

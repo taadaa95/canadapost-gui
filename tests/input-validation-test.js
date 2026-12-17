@@ -26,7 +26,7 @@ const validated = validateSubmitOptions({
   dryRun: true,
   selectedTrackingNumbers: [' 123 ', '456'],
   selectedClassificationRecords: [
-    { recordId: 7, evidenceHash: 'A'.repeat(64) },
+    { recordId: 7, evidenceHash: 'A'.repeat(64), submissionDataHash: 'D'.repeat(64) },
     { recordId: 7, evidenceHash: 'b'.repeat(64) },
     { recordId: 'invalid', evidenceHash: 'c'.repeat(64) }
   ],
@@ -37,7 +37,7 @@ assert.strictEqual(validated.browserMode, 'builtin', 'Step 3 must remain built-i
 assert.strictEqual(validated.afterSubmitMs, 5000);
 assert.strictEqual(validated.betweenClaimsMs, 60000);
 assert.deepStrictEqual(validated.selectedTrackingNumbers, ['123', '456']);
-assert.deepStrictEqual(validated.selectedClassificationRecords, [{ recordId: 7, evidenceHash: 'a'.repeat(64) }]);
+assert.deepStrictEqual(validated.selectedClassificationRecords, [{ recordId: 7, evidenceHash: 'a'.repeat(64), submissionDataHash: 'd'.repeat(64) }]);
 assert.strictEqual(Object.hasOwn(validated, 'dryRun'), false, 'the production Step 3 contract must not expose a dry-run option');
 assert.strictEqual(Object.hasOwn(validated, 'liveSubmissionConfirmed'), false);
 assert.strictEqual(Object.hasOwn(validated, 'canaryMode'), false);

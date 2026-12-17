@@ -435,8 +435,10 @@ async function synchronizeBuiltinBrowserVisibility(options = {}) {
   }
   const slot = $('builtinBrowserSlot');
   if (options.scrollIntoView && activeTabId === 'step3' && slot) {
-    slot.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // A mandatory IPC visibility response must not depend on compositor
+    // frames (Xvfb/occluded windows can throttle requestAnimationFrame).
+    // Instant scrolling plus getBoundingClientRect below forces layout.
+    slot.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
   }
   if (!window.cpApp?.syncBuiltinBrowserVisibility) return { ok: false, error: 'Browser visibility IPC is unavailable.' };
   const measurement = browserSlotMeasurement(options.reason || 'renderer-sync');
@@ -507,6 +509,7 @@ Object.assign(state, {
   skipped: 0,
   submitted: 0,
   alreadySubmitted: 0,
+  unknown: 0,
   rejected: 0,
   failed: 0,
   submitTotal: 0,
@@ -678,7 +681,7 @@ function updateNotificationIndicator() {
 }
 
 function processedClaims() {
-  return state.submitted + state.alreadySubmitted + state.rejected + state.failed;
+  return state.submitted + state.alreadySubmitted + state.rejected + state.failed + state.unknown;
 }
 
 function formatDuration(ms) {
@@ -711,6 +714,7 @@ function safeCell(value, fallback = '—') {
 function outcomeClass(kind) {
   if (kind === 'submitted') return 'ops-good';
   if (kind === 'already') return 'ops-already';
+  if (kind === 'unknown') return 'ops-warn';
   if (kind === 'failed') return 'ops-bad';
   if (kind === 'captcha') return 'ops-captcha';
   if (kind === 'warning') return 'ops-warn';
@@ -720,6 +724,7 @@ function outcomeClass(kind) {
 function outcomeRowClass(kind) {
   if (kind === 'submitted') return 'outcome-submitted';
   if (kind === 'already') return 'outcome-already';
+  if (kind === 'unknown') return 'outcome-warning';
   if (kind === 'failed') return 'outcome-failed';
   if (kind === 'captcha') return 'outcome-captcha';
   if (kind === 'warning') return 'outcome-warning';
@@ -728,7 +733,7 @@ function outcomeRowClass(kind) {
 
 function pillKind(kind) {
   if (kind === 'submitted') return 'good';
-  if (kind === 'already') return 'warn';
+  if (kind === 'already' || kind === 'unknown') return 'warn';
   if (kind === 'failed') return 'bad';
   if (kind === 'captcha') return 'bad';
   return '';
@@ -793,7 +798,7 @@ function addNeedsReview(kind, tracking, issue, row = '—', screenshotPath = '',
     tracking: tracking || '—',
     issue: issue || 'Needs review',
     result: issue || 'Needs review',
-    status: kind === 'already' ? 'Already submitted' : 'Needs review',
+    status: kind === 'unknown' ? 'Unknown outcome' : kind === 'already' ? 'Already submitted' : 'Needs review',
     row: row || '—',
     source: 'Needs Review',
     screenshotPath: screenshotPath || detail.screenshotPath || ''
@@ -815,7 +820,7 @@ function createCell(text, className = '') {
 function localizedInterfaceValue(value) {
   const text = String(value || '');
   const keys = {
-    Submitted: 'outcome.submitted', 'Already submitted': 'outcome.alreadySubmitted', Failed: 'outcome.failed',
+    Submitted: 'outcome.submitted', 'Already submitted': 'outcome.alreadySubmitted', Failed: 'outcome.failed', 'Unknown outcome': 'history.status.unknown',
     'Rejected / ineligible': 'outcome.rejected', 'CAPTCHA detected': 'outcome.captcha', 'Needs review': 'outcome.needsReview',
     'Duplicate claim': 'outcome.duplicateClaim', 'Claim result received': 'outcome.resultReceived', 'In progress': 'status.inProgress',
     'Manual verification required': 'runStatus.manualVerification', 'Paused for operator': 'outcome.pausedForOperator',
@@ -845,6 +850,7 @@ function resultDetailText(item) {
   if (!item) return '—';
   if (item.issue) return localizedInterfaceValue(item.issue);
   if (item.kind === 'submitted') return tr('results.confirmedByCanadaPost', 'Confirmed by Canada Post success page');
+  if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
   if (item.kind === 'already') return tr('results.duplicateDetected', 'Duplicate claim detected by Canada Post');
   if (item.kind === 'failed') return item.message || tr('results.needsAttention', 'Needs attention');
   if (item.kind === 'captcha') return item.message || tr('results.captchaCaptured', 'CAPTCHA screenshot captured; solve manually in browser');
@@ -973,6 +979,11 @@ function updateCounters() {
   setText('submitted', state.submitted);
   setText('alreadySubmitted', state.alreadySubmitted);
   setText('failed', state.failed);
+  const outcomeCounts = $('step3OutcomeCounts');
+  if (outcomeCounts) {
+    outcomeCounts.hidden = !(state.unknown || state.failed || state.submitted || state.alreadySubmitted || state.rejected);
+    setLocalizedText(outcomeCounts, 'event.submit.outcomeCounts', { submitted: state.submitted, duplicate: state.alreadySubmitted, rejected: state.rejected, unknown: state.unknown, failed: state.failed }, 'Submitted: {submitted} · Existing: {duplicate} · Rejected: {rejected} · Unknown: {unknown} · Failed: {failed}');
+  }
   setText('submitTotal', state.submitTotal);
 
   const trackingPct = state.trackingTotal > 0 ? Math.round((state.checked / state.trackingTotal) * 100) : 0;
@@ -1031,6 +1042,7 @@ function resetStepUi(stepId) {
     state.alreadySubmitted = 0;
     state.rejected = 0;
     state.failed = 0;
+    state.unknown = 0;
     state.submitTotal = 0;
     resetResultsData();
   }
@@ -1130,6 +1142,7 @@ function resetAllUiState() {
 function resultTitle(item) {
   if (!item) return tr('results.detailTitle', 'Result detail');
   if (item.kind === 'submitted') return tr('results.title.submitted', 'Submitted successfully');
+  if (item.kind === 'unknown') return tr('history.status.unknown');
   if (item.kind === 'already') return tr('results.title.already', 'Already submitted / duplicate claim');
   if (item.kind === 'failed') return tr('results.title.failed', 'Failed claim / needs review');
   if (item.kind === 'captcha') return tr('results.title.captcha', 'CAPTCHA detected / manual action required');
@@ -1143,6 +1156,7 @@ function resultExplanation(item) {
     return trf('results.explanation.submitted', { message: item.message || tr('results.noRunnerMessage', 'No extra result message was provided by the runner.') });
   }
 
+  if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
   if (item.kind === 'already') {
     return trf('results.explanation.already', { message: item.message || tr('results.expectedDuplicateMessage') });
   }
@@ -1165,6 +1179,7 @@ function resultDecision(item) {
     return trf('results.decision.submitted', { screenshot: item.screenshotPath ? basename(item.screenshotPath) : tr('results.notAvailable') });
   }
 
+  if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
   if (item.kind === 'already') {
     return trf('results.decision.already', { screenshot: item.screenshotPath ? basename(item.screenshotPath) : tr('results.notAvailable') });
   }
@@ -1766,18 +1781,25 @@ function describeEvent(stage, event) {
       return trf('event.submit.rejectedLog', { row: event.row, tracking: event.trackingNumber, message: localizedEventMessage || event.message }, 'REJECTED row {row}, {tracking}: {message}');
     }
     if (type === 'claim_error') {
-      finishBuiltinBrowserActivity(tr('event.submit.claimFailedActivity', 'Claim failed'), 'error');
-      state.failed += 1;
+      const unknown = event.status === 'unknown';
+      const result = unknown ? 'Unknown outcome' : 'Failed';
+      const kind = unknown ? 'unknown' : 'failed';
+      const instruction = unknown ? tr('event.submit.unknownInstruction', 'Outcome unknown. Verify the Canada Post result in History before retrying.') : (event.message || 'Claim failed');
+      finishBuiltinBrowserActivity(unknown ? tr('history.status.unknown', 'Unknown outcome') : tr('event.submit.claimFailedActivity', 'Claim failed'), unknown ? '' : 'error');
+      if (unknown) state.unknown += 1;
+      else state.failed += 1;
       updateCurrentItem({
         tracking: event.trackingNumber || operations.current.tracking,
         row: event.row || operations.current.row,
-        step: 'Claim result received',
-        result: 'Failed',
-        kind: 'failed'
+        step: 'Claim result received', result, kind
       });
-      const detail = detailForEvent('failed', event, 'Failed', { issue: event.message || 'Claim failed' });
-      addRecentResult('failed', event.trackingNumber, 'Failed', event.row, detail);
-      addNeedsReview('failed', event.trackingNumber, event.message || 'Claim failed', event.row, event.screenshotPath, detail);
+      const detail = detailForEvent(kind, event, result, { issue: instruction });
+      addRecentResult(kind, event.trackingNumber, result, event.row, detail);
+      addNeedsReview(kind, event.trackingNumber, instruction, event.row, event.screenshotPath, detail);
+      if (unknown) {
+        setActionLocalized('event.submit.unknownInstruction', {}, instruction, 'step3');
+        return instruction;
+      }
       setActionLocalized('event.submit.failedAction', { tracking: event.trackingNumber }, 'Failed: {tracking}', 'step3');
       return trf('event.submit.errorLog', { row: event.row, tracking: event.trackingNumber, message: localizedEventMessage || event.message }, 'ERROR row {row}, {tracking}: {message}');
     }
@@ -1786,8 +1808,8 @@ function describeEvent(stage, event) {
       finishBuiltinBrowserActivity(tr('event.submit.runCompleteActivity', 'Submission run complete'));
       operations.finishedAt = Date.now();
       updateCurrentItem({ step: 'Submission complete', result: 'Done', kind: '' });
-      setStatus('Complete', 'good', 'step3');
-      const summary = trf('event.submit.complete', { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, failed: event.failed }, 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Submission errors: {failed}.');
+      setStatus('Complete', event.unknown ? 'warn' : 'good', 'step3');
+      const summary = trf('event.submit.complete', { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, failed: event.failed }, 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Submission errors: {failed}.');
       setAction(summary, 'step3');
       stopOperationsTimer();
       refreshHistory().catch(() => {});
@@ -1980,7 +2002,7 @@ function renderHistory(items = []) {
       button.textContent = tr('history.viewEvidence', 'View evidence');
       button.addEventListener('click', async () => {
         const detail = {
-          kind: item.status === 'submitted' ? 'submitted' : (item.status === 'already_submitted' ? 'already' : 'failed'),
+          kind: item.status === 'submitted' ? 'submitted' : (item.status === 'already_submitted' ? 'already' : item.status === 'unknown' ? 'unknown' : 'failed'),
           tracking: item.trackingNumber,
           row: item.id,
           result: item.status,
@@ -2488,14 +2510,15 @@ async function exportTrackingStructure() { return runTrackingDiagnostic({ struct
 
 async function discardIncompleteTracking() {
   const confirmed = window.confirm(tr('step2.discardConfirm', 'Discard the active incomplete Step 2 staging state? Historical completed runs will be preserved.'));
-  if (!confirmed) return;
+  if (!confirmed) return false;
   const result = await window.cpApp.discardIncompleteTracking({ confirmed: true });
-  if (!result.ok) return window.alert(tr('step2.discardFailed', 'Could not discard incomplete Step 2 state.'));
-  setLocalizedText($('step2RunStatus'), 'step2.discardedStatus', {}, 'Incomplete run discarded');
-  $('step2RunStatus').className = 'pill';
+  if (!result.ok) { window.alert(tr('step2.discardFailed', 'Could not discard incomplete Step 1 state.')); return false; }
+  if ($('discardTrackingCheckpoint')) $('discardTrackingCheckpoint').hidden = true;
+  setLocalizedText($('step1RunStatus'), 'step2.discardedStatus', {}, 'Incomplete run discarded');
   if (result.messageKey) setActionLocalized(result.messageKey, result.messageValues || {}, result.message || '', 'step2');
   else setActionLocalized('step2.discarded', {}, 'Incomplete Step 2 staging was discarded; completed history was preserved.', 'step2');
   await refreshClaimQueue();
+  return true;
 }
 
 async function startSubmitOnly() {
@@ -2568,6 +2591,7 @@ async function startSubmitOnly() {
 
 async function refreshConfig() {
   const cfg = await window.cpApp.loadConfig();
+  if ($('discardTrackingCheckpoint')) $('discardTrackingCheckpoint').hidden = !cfg.hasTrackingCheckpoint;
   state.isolatedTestMode = cfg.isolatedTestMode === true;
   updateProfileVerification(cfg.profileVerificationRequired);
   setSubmissionRunning(cfg.submissionRunning);
@@ -2789,9 +2813,14 @@ $('importEstHistory')?.addEventListener('click', async () => {
   if (missing.length) { showStep1SetupRequired(missing); return; }
   if ($('step1OpenSettings')) $('step1OpenSettings').hidden = true;
   if (current.hasTrackingCheckpoint) {
-    setAction(tr('step1.resuming'), 'step1');
-    await startTrackingOnly();
-    return;
+    if ($('discardTrackingCheckpoint')) $('discardTrackingCheckpoint').hidden = false;
+    if (current.hasUsableTrackingCheckpoint) {
+      setAction(tr('step1.resuming'), 'step1');
+      await startTrackingOnly();
+      return;
+    }
+    // Corrupt, obsolete or expired checkpoint: ask before any deletion.
+    if (!await discardIncompleteTracking()) return;
   }
   currentProcessStep = 'step1';
   autoTrackingAfterImport = false;
@@ -2833,6 +2862,7 @@ $('importHistory')?.addEventListener('click', async () => {
   log(tr('step1.historyStarted', 'Shipping history import started.'));
 });
 
+$('discardTrackingCheckpoint')?.addEventListener('click', discardIncompleteTracking);
 $('runTrackingOnly')?.addEventListener('click', startTrackingOnly);
 $('clearTrackingApiCredentials')?.addEventListener('click', clearTrackingApiCredentials);
 $('runSubmitOnly')?.addEventListener('click', startSubmitOnly);
@@ -2931,6 +2961,9 @@ rendererEvents.on('backup:restored', () => {
 });
 
 window.cpApp.onRun((payload) => {
+  if (payload.status !== 'started') window.cpApp.loadConfig().then(cfg => {
+    if ($('discardTrackingCheckpoint')) $('discardTrackingCheckpoint').hidden = !cfg.hasTrackingCheckpoint;
+  }).catch(() => {});
   if (payload.scheduledAudit && payload.status === 'started') {
     currentProcessStep = 'step1';
     autoTrackingAfterImport = false;
@@ -2955,7 +2988,7 @@ window.cpApp.onRun((payload) => {
   if (payload.status === 'complete') {
     operations.finishedAt ||= Date.now();
     stopOperationsTimer();
-    setStatus('Complete', 'good', step);
+    setStatus('Complete', step === 'step3' && state.unknown ? 'warn' : 'good', step);
   }
   if (payload.status === 'complete_with_warnings') {
     operations.finishedAt ||= Date.now();
@@ -2995,7 +3028,7 @@ window.cpApp.onRun((payload) => {
     stopOperationsTimer();
     setStatus('Stopped', 'warn', step);
   }
-  if (payloadMessage) {
+  if (payloadMessage && !(step === 'step3' && ['complete', 'complete_with_warnings'].includes(payload.status) && state.unknown)) {
     if (payloadMessageKey) setActionLocalized(payloadMessageKey, payload.messageValues || {}, payload.messageKey ? (payload.message || '') : '', step);
     else setAction(payloadMessage, step);
     log(payloadMessage, '', step);

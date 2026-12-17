@@ -107,6 +107,45 @@ const { loadLocale } = require('../lib/i18n');
       .filter(element => !element.querySelector('button, input, select, textarea, [role="status"]')).length);
     assert.strictEqual(emptyHistoryToolbars, 0, 'health-check removal must not leave an empty History toolbar');
     assert.strictEqual(await window.locator('#resultsList .ops-head').textContent(), 'HeureLigneSuiviRésultatDétailsPreuve');
+    // Check recovery through the actual localized desktop action and IPC.
+    const cfg = await window.evaluate(() => window.cpApp.loadConfig());
+    const checkpointFile = path.join(cfg.dataDir, 'tracking-checkpoint.json');
+    const claimDb = require('../lib/claim-database');
+    const completedId = claimDb.startRun(cfg.databasePath, 'tracking', { synthetic: true });
+    claimDb.finishRun(cfg.databasePath, completedId, 'complete', { total: 0 });
+    fs.mkdirSync(cfg.dataDir, { recursive: true });
+    const checksums = require('../lib/canonical-json');
+    const normalized = require('../lib/normalized-shipment');
+    const pin = 'SYN-CHECKPOINT';
+    const detail = require('../lib/tracking-json').parseTrackingJson({ pin, activeExists: true, archiveExists: false, signatureImageExists: false, suppressSignature: false, serviceName: 'Xpresspost', expectedDeliveryDate: '2026-06-01', significantEvents: [{ eventIdentifier: '1496', eventDescription: 'Delivered', eventDate: '2026-06-02', eventTime: '10:00:00', eventTimeZone: 'EDT' }] }, pin);
+    const canonicalShipment = normalized.buildCanonicalShipment({ detail, row: { 'Shipment Date': '2026-05-20' } });
+    const classificationInput = normalized.buildClassificationInput(canonicalShipment);
+    const item = { pin, canonicalShipment, classificationInput, classification: require('../lib/policy-engine').classifyEligibility(classificationInput), rawEvents: [] };
+    const body = age => ({ version: 2, binding: 'synthetic-binding', items: { [pin]: { item, semantics: { passed: true }, savedAt: new Date(Date.now() - age).toISOString() } } });
+    const valid = body(1000); const expired = body(86400001);
+    for (const [contents, usable] of [
+      ['{', false], [JSON.stringify({ ...valid, checksum: 'bad' }), false],
+      [JSON.stringify({ ...expired, checksum: checksums.sha256Canonical(expired) }), false],
+      [JSON.stringify({ ...valid, checksum: checksums.sha256Canonical(valid) }), true]
+    ]) {
+      fs.writeFileSync(checkpointFile, contents);
+      await window.evaluate(() => window.refreshConfig());
+      const status = await window.evaluate(() => window.cpApp.loadConfig());
+      assert.equal(status.hasTrackingCheckpoint, true);
+      assert.equal(status.hasUsableTrackingCheckpoint, usable);
+      await window.locator('#discardTrackingCheckpoint').waitFor({ state: 'visible' });
+      assert.equal(await window.locator('#discardTrackingCheckpoint').textContent(), frenchMessages['step2.discardButton']);
+      window.once('dialog', dialog => dialog.dismiss());
+      await window.locator('#discardTrackingCheckpoint').click();
+      assert.equal(fs.readFileSync(checkpointFile, 'utf8'), contents, 'cancel must leave checkpoint intact');
+      window.once('dialog', dialog => dialog.accept());
+      await window.locator('#discardTrackingCheckpoint').click();
+      await window.locator('#discardTrackingCheckpoint').waitFor({ state: 'hidden' });
+      assert(!fs.existsSync(checkpointFile), 'confirmation removes the unusable or discarded checkpoint');
+      assert.equal((await window.evaluate(() => window.cpApp.loadConfig())).hasTrackingCheckpoint, false);
+      assert.equal(claimDb.latestTrackingRun(cfg.databasePath).id, completedId);
+      assert.equal(claimDb.latestTrackingRun(cfg.databasePath).status, 'complete');
+    }
     await window.evaluate(() => window.renderClaimQueue([{
       recordId: 8001, evidenceHash: '8'.repeat(64), trackingNumber: 'FRENCH0000000001', referenceNumber: 'REF-FR',
       serviceCode: 'DOM.EP', firstAttemptDate: '2026-07-20', deliveryDate: '2026-07-21', deadline: '2026-09-01',
@@ -360,6 +399,21 @@ const { loadLocale } = require('../lib/i18n');
     assert.notStrictEqual(republishedTarget.targetIdHash, preparedTarget.targetIdHash, 'recreated webContents must publish a new target identity');
     assert.ok(fs.existsSync(path.join(userData, 'database', 'app.sqlite')));
     process.stdout.write(`Electron spacious Step 3 and bounded History E2E passed; maximized ${maximized.width}x${maximized.height}.\n`);
+    const uncertainty = await window.evaluate(() => {
+      /* global operations */
+      const state = window.RendererContext.state;
+      const before = { unknown: state.unknown, failed: state.failed };
+      const a = window.describeEvent('submit', { type: 'claim_error', status: 'unknown', trackingNumber: 'SYN-UNKNOWN', row: 1 });
+      window.describeEvent('submit', { type: 'claim_error', status: 'failed', trackingNumber: 'SYN-FAILED', row: 2 });
+      const summary = window.describeEvent('submit', { type: 'submit_complete', unknown: 1, succeeded: 0, alreadySubmitted: 0, rejected: 0, failed: 1 });
+      return { a, summary, unknown: state.unknown - before.unknown, failed: state.failed - before.failed,
+        items: operations.recentResults.slice(0,2).map(item => ({ result: item.result, kind: item.kind })) };
+    });
+    assert.equal(uncertainty.unknown, 1);
+    assert.equal(uncertainty.failed, 1);
+    assert.equal(uncertainty.items[1].kind, 'unknown');
+    assert.equal(uncertainty.a, englishMessages['event.submit.unknownInstruction']);
+
   } finally {
     if (application) await application.close().catch(() => {});
     await portal.close();

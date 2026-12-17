@@ -10,7 +10,7 @@ assert.strictEqual(assertBuiltInBrowserMode('builtin'), true);
 assert.throws(() => assertBuiltInBrowserMode('external'), error => error.code === 'BUILTIN_BROWSER_REQUIRED');
 assert.strictEqual(isFinalSubmissionLabel('Create Ticket'), true);
 assert.strictEqual(isFinalSubmissionLabel('Continue'), false);
-assert.strictEqual(classifyClaimOutcome('Ticket number: CP-12345').status, 'submitted');
+assert.strictEqual(classifyClaimOutcome('Ticket number: CP-12345').status, 'unknown');
 assert.throws(() => assertNeverRetryUncertainFinalAction({ finalActionDispatched: true, status: 'unknown' }), error => error.code === 'RECONCILIATION_REQUIRED' && error.reconciliationRequired === true);
 assert.strictEqual(assertNeverRetryUncertainFinalAction({ finalActionDispatched: true, status: 'submitted' }), true);
 process.stdout.write('Step 3 navigation/form/outcome/browser/safety module boundaries passed.\n');

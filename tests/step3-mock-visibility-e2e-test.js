@@ -122,7 +122,9 @@ const watchdog = setTimeout(() => {
   });
   const classificationRecord = claimDb.recordClassification(dbPath, trackingNumber, classification, classificationInput, { runId: trackingRunId });
   claimDb.finishRun(dbPath, trackingRunId, 'complete', { total: 1, success: 1 }, { synthetic: true });
-  const selectedClassificationRecords = [{ recordId: classificationRecord.id, evidenceHash: classification.evidenceHash }];
+  const preview = require('../lib/step3-queue-service').previewCandidates(dbPath);
+  assert.equal(preview.items[0].recordId, classificationRecord.id);
+  const selectedClassificationRecords = preview.items.map(({ recordId, evidenceHash, submissionDataHash }) => ({ recordId, evidenceHash, submissionDataHash }));
 
   const portal = createMockPortal({ defaultScenario: 'text-verification' });
   phase('starting mock portal');
@@ -193,7 +195,13 @@ const watchdog = setTimeout(() => {
       expectedClaimCount: selection.length,
       afterSubmitMs: 5000
     }), selectedClassificationRecords), 'Executable synthetic submission start', 60000);
-    assert.strictEqual(started.ok, true, started.error || 'mock submission did not start');
+    if (!started.ok) {
+      const measurement = await window.evaluate(async () => ({ active: document.getElementById('step3').hidden === false,
+        rect: document.getElementById('builtinBrowserSlot').getBoundingClientRect().toJSON(),
+        viewport: { width: window.innerWidth, height: window.innerHeight }, visibility: document.visibilityState,
+        target: await window.cpApp.builtinBrowserTargetState() }));
+      throw new Error(`Mock submission did not start: ${JSON.stringify({ started, measurement, portal: portal.stats() })}`);
+    }
 
     phase('waiting for manual verification event');
     try {
