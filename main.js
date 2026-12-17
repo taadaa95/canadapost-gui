@@ -41,6 +41,9 @@ const { resolveOwnedRegularFile } = require('./lib/path-confinement');
 const accountProfile = require('./lib/account-profile');
 const accountChannels = new Set(['est:importHistory', 'history:import', 'run:start', 'tracking:run', 'submit:run', 'browser:prepareBuiltin', 'browser:showBuiltin']);
 const registerIpcHandler = createFocusedRegistrar(ipcMain, (channel, payload) => {
+  if (fs.existsSync(DB_PATH + '.restore-journal.json')) {
+    return { ok: false, code: 'BACKUP_RESTORE_RECOVERY_REQUIRED', error: localizedText('product.BACKUP_RESTORE_RECOVERY_REQUIRED') };
+  }
   if (['scheduled_audit', 'backup_creation', 'backup_restore'].some(operation => operationCoordinator.hasActive(operation)) && (accountChannels.has(channel) || ['config:save', 'credentials:clearTrackingApi'].includes(channel))) {
     return { ok: false, code: 'SCHEDULE_BUSY', error: localizedText('product.SCHEDULE_BUSY') };
   }
@@ -321,7 +324,7 @@ function ensureDirs() {
   const retentionDays = Math.max(7, Math.min(3650, Number(config.evidenceRetentionDays || 90)));
   pruneOldFiles(LOG_DIR, 30, name => name.endsWith('.log'));
   pruneStep3DiagnosticRuns(path.join(LOG_DIR, 'step3-runs'), { maxAgeDays: 30, maxRuns: 20 });
-  pruneOldFiles(DATA_DIR, retentionDays, name => /^claim-(?:error|already-submitted|submitted|captcha|dry-run)-row-.*\.(?:png|txt)$/i.test(name));
+  pruneOldFiles(DATA_DIR, retentionDays, require('./lib/claim-evidence-files').isClaimEvidenceFile);
 }
 
 function createWindow() {
@@ -1493,7 +1496,10 @@ function localizedStep3Error(error) {
     STEP3_SELECTION_EMPTY: 'step3.zeroSelectionRecovery',
     STEP3_EVIDENCE_CHANGED: 'step3.error.evidenceChanged',
     STEP3_TERMINAL_OUTCOME: 'step3.error.terminalOutcome',
-    STEP3_UNRESOLVED_ATTEMPT: 'step3.error.unresolvedAttempt'
+    STEP3_UNRESOLVED_ATTEMPT: 'step3.error.unresolvedAttempt',
+    STEP3_TRACKING_INVALID: 'product.STEP3_TRACKING_INVALID',
+    STEP3_REFERENCE_INVALID: 'product.STEP3_REFERENCE_INVALID',
+    STEP3_POSTAL_INVALID: 'product.STEP3_POSTAL_INVALID'
   };
   return localizedText(keys[code] || 'step3.error.snapshotFailed', {}, code);
 }
@@ -1558,6 +1564,7 @@ function runPreflight(rawOptions = {}) {
     webPasswordAvailable: Boolean(submitted.webPassword || storage.passwordStored()),
     claimAddressAvailable: Boolean(String(submitted.claimStreetNumber || config.claimStreetNumber || '').trim() && String(submitted.claimStreetName || config.claimStreetName || '').trim()),
     claimCount: Number(preview.executableCount ?? preview.count ?? 0),
+    invalidClaimCount: Number(preview.invalidItems?.length || 0),
     builtinBrowserAvailable: typeof WebContentsView === 'function' && workerReady('submitClaims'),
     reconciliationCount
   });
@@ -1990,7 +1997,13 @@ require('./main/schedules').registerSchedules({
       if (!ensureTrackingApiCredentials(environment).ok) return { ok: false, error: 'SCHEDULE_DIAGNOSTIC_REQUIRED' };
       return { ok: true };
     },
-    hasCheckpoint: () => fs.existsSync(path.join(DATA_DIR, 'tracking-checkpoint.json')),
+    hasCheckpoint: () => {
+      const file = path.join(DATA_DIR, 'tracking-checkpoint.json');
+      if (require('./lib/tracking-checkpoint').hasUsableCheckpoint(file)) return true;
+      fs.rmSync(file, { force: true });
+      fs.rmSync(file + '.tmp', { force: true });
+      return false;
+    },
     stopRequested: () => fs.existsSync(STOP_FILE),
     importShipments: () => runEstHistory(null, { estWorkgroup: '', estMobo: '-2', estCategoryGroup: 'SHP', estFileTypes: '1,2', developerMode: false }, true),
     trackShipments: () => runTracking(null, { fresh: true, developerMode: false }, true)
@@ -2106,6 +2119,7 @@ registerIpcHandler('backup:restore', async (_event, payload = {}) => {
       dbPath: DB_PATH,
       dataDir: DATA_DIR,
       tempDirectory: BACKUP_RESTORE_TEMP_DIR,
+      configPath: storage.CONFIG_PATH,
       configWriter: restoredSettings => writeConfig({ ...readConfig(), ...storage.sanitizeConfig(restoredSettings) })
     };
     const restored = encrypted
@@ -2883,6 +2897,7 @@ async function startApplication() {
   fs.mkdirSync(BACKUP_RESTORE_TEMP_DIR, { recursive: true, mode: 0o700 });
   storage.migrateLegacyData();
   ensureDirs();
+  archiveTools.recoverInterruptedRestore({ dbPath: DB_PATH, dataDir: DATA_DIR, configPath: storage.CONFIG_PATH });
   updateRecovery = Object.freeze(updateInstallGuard.recoveryState(USER_DATA_ROOT));
   const migrationToken = operationCoordinator.begin('database_migration');
   try {
@@ -2927,6 +2942,7 @@ async function handleStartupFailure(error) {
   databaseReady = false;
   let diagnosticPath = '';
   const diagnostic = startupDatabase.buildDiagnostic(error);
+  archiveTools.recoverInterruptedRestore({ dbPath: DB_PATH, dataDir: DATA_DIR, configPath: storage.CONFIG_PATH });
   updateRecovery = Object.freeze(updateInstallGuard.recoveryState(USER_DATA_ROOT));
   try { diagnosticPath = startupDatabase.writeDiagnostic(LOG_DIR, diagnostic); } catch (_) {}
   const safeText = startupDatabase.diagnosticText(diagnostic);

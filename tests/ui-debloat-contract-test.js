@@ -72,7 +72,7 @@ try {
   claimDb.initializeDatabase(dbPath);
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    assert.strictEqual(Number(db.prepare('PRAGMA user_version').get().user_version), 9);
+    assert.strictEqual(Number(db.prepare('PRAGMA user_version').get().user_version), 10);
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'financial_entries'").get(), 'historical financial table must remain compatible');
   } finally { db.close(); }
 } finally {

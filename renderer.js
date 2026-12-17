@@ -2285,7 +2285,7 @@ function renderClaimQueue(items = [], preserveState = false) {
   if (!list) return;
   list.textContent = '';
   if (!preserveState) {
-    state.claimQueueItems = Array.isArray(items) ? items.filter(item => step3QueueController.isExecutable(item)) : [];
+    state.claimQueueItems = Array.isArray(items) ? items.filter(item => step3QueueController.isExecutable(item) || item.submissionIssueCodes?.length) : [];
     step3QueueController.load(state.claimQueueItems);
   }
   state.claimQueueLoaded = true;
@@ -2334,7 +2334,7 @@ function renderClaimQueue(items = [], preserveState = false) {
     status.textContent = executionStateLabel(item);
     const reason = document.createElement('span');
     reason.className = 'claim-queue-block-reason';
-    reason.textContent = [item.policyVersion, item.eligibilityReason, item.blockedReason].filter(Boolean).join(' · ');
+    reason.textContent = [item.policyVersion, item.eligibilityReason, item.blockedReason, ...(item.submissionIssueCodes || []).map(code => tr(`product.${code}`, code))].filter(Boolean).join(' · ');
     statusCell.append(status, reason);
     row.appendChild(statusCell);
     list.appendChild(row);
@@ -2361,7 +2361,7 @@ async function refreshClaimQueue() {
     updateClaimQueueCount();
     return result;
   }
-  renderClaimQueue(result.items || []);
+  renderClaimQueue([...(result.items || []), ...(result.invalidItems || [])]);
   return result;
 }
 

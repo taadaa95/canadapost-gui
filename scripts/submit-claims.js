@@ -15,6 +15,8 @@ const { assertBuiltInBrowserMode, waitForExactPageTarget } = require('../lib/ste
 const { extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
 const { isFinalSubmissionLabel } = require('../lib/step3/form');
 const { automationError } = require('../lib/step3/safety');
+const lifecycle = require('../lib/step3/submission-lifecycle');
+const { submissionReadiness } = require('../lib/claim-queue');
 
 const DUPLICATE_CLAIM_FIX_VERSION = 'hardening-v35-navigation-stability';
 let diagnostics = null;
@@ -331,6 +333,11 @@ function getClaimsToRun(allClaims, dataDir, dbPath = process.env.DATABASE_PATH) 
     seen.add(tracking);
     if (!status.startsWith('LATE CANDIDATE')) {
       emit('claim_skipped', { row: claim._csvRowNumber, trackingNumber: tracking, reason: 'Row is not a LATE_CANDIDATE classification.' });
+      continue;
+    }
+    const readiness = submissionReadiness(claim);
+    if (!readiness.ready) {
+      emit('claim_skipped', { row: claim._csvRowNumber, trackingNumber: tracking, reason: readiness.code });
       continue;
     }
     if (!dryRun && dbPath) {
@@ -1798,7 +1805,7 @@ async function findCreateTicketControl(claimPage, timeout = 30000) {
   ], timeout, 'create-ticket-control');
 }
 
-async function clickCreateTicket(claimPage) {
+async function clickCreateTicket(claimPage, beforeDispatch) {
   const startedAt = Date.now();
   diag('warn', 'submission', 'final-action-preparation', { url: sanitizeUrl(claimPage.url()), dryRun: DRY_RUN_MODE }, { critical: true });
   await acceptCookiesIfVisible(claimPage);
@@ -1814,6 +1821,8 @@ async function clickCreateTicket(claimPage) {
   await diagnostics?.capturePageState(claimPage, 'before-create-ticket-click').catch(() => {});
   await createTicketControl.scrollIntoViewIfNeeded().catch(() => {});
   const beforeUrl = claimPage.url();
+  if (stopRequested()) throw automationError('STOP_REQUESTED', 'Stopped before final submission.');
+  await beforeDispatch();
 
   try {
     await createTicketControl.click({ timeout: 12000 });
@@ -1845,12 +1854,12 @@ async function clickCreateTicket(claimPage) {
       }, { critical: true });
       return { actionAccepted: true, uncertain: true };
     }
-    diag('error', 'submission', 'final-action-failed-before-dispatch', {
+    diag('error', 'submission', 'final-action-dispatch-unconfirmed', {
       durationMs: Date.now() - startedAt,
       error: clickError,
       url: sanitizeUrl(claimPage.url())
     }, { critical: true });
-    throw new Error(`Create Ticket could not be activated safely: ${clickError.message}`);
+    throw new Error(`Create Ticket dispatch could not be confirmed: ${clickError.message}`);
   }
 }
 
@@ -1871,6 +1880,11 @@ async function waitBeforeEvidenceScreenshot(page, delayMs = 2600) {
 async function collectVisibleText(page) {
   const chunks = [];
   for (const frame of page.frames()) {
+    if (frame !== page.mainFrame()) {
+      const element = await frame.frameElement().catch(() => null);
+      if (!element || !(await element.isVisible().catch(() => false))) continue;
+    }
+    if (!(await frame.locator('body').isVisible().catch(() => false))) continue;
     const frameText = await frame.locator('body').innerText({ timeout: frame === page.mainFrame() ? 2500 : 1200 }).catch(() => '');
     if (frameText) chunks.push(frameText);
   }
@@ -1879,7 +1893,43 @@ async function collectVisibleText(page) {
   return oneLine(chunks.filter(Boolean).join(' '));
 }
 
-async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumber, dataDir) {
+async function collectOutcomeText(page) {
+  const chunks = [];
+  for (const frame of page.frames()) {
+    if (frame !== page.mainFrame()) {
+      const element = await frame.frameElement().catch(() => null);
+      if (!element || !(await element.isVisible().catch(() => false))) continue;
+    }
+    const text = await frame.evaluate(() => {
+      const visible = new WeakMap();
+      function isVisible(element) {
+        if (!element) return true;
+        if (visible.has(element)) return visible.get(element);
+        const style = getComputedStyle(element);
+        const value = !element.hidden && !element.inert && element.getAttribute('aria-hidden') !== 'true'
+          && !['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'].includes(element.tagName)
+          && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0
+          && isVisible(element.parentElement);
+        visible.set(element, value);
+        return value;
+      }
+      const walker = document.createTreeWalker(document.body, document.defaultView.NodeFilter.SHOW_TEXT);
+      const parts = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.textContent.trim() || !isVisible(node.parentElement)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        if ([...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) parts.push(node.textContent);
+      }
+      return parts.join(' ');
+    }).catch(() => '');
+    if (text) chunks.push(text);
+  }
+  return oneLine(chunks.join(' '));
+}
+
+async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumber, dataDir, baselineText = '') {
   let startedAt = Date.now();
   let lastText = '';
   let polls = 0;
@@ -1899,10 +1949,16 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
       continue;
     }
 
-    lastText = await collectVisibleText(claimPage);
+    lastText = await collectOutcomeText(claimPage);
 
-    const outcome = classifyClaimOutcome(lastText);
-    if (outcome) {
+    // Identical visible text or a previously visible outcome is not proof that
+    // this final action created a new ticket.
+    const candidate = classifyClaimOutcome(lastText);
+    const baseline = classifyClaimOutcome(baselineText);
+    const outcome = lastText !== baselineText && candidate && !(baseline &&
+      candidate.status === baseline.status &&
+      candidate.confirmationNumber === baseline.confirmationNumber) ? candidate : null;
+    if (outcome && outcome.errorCode !== 'CONFIRMATION_NUMBER_MISSING') {
       diag(outcome.status === 'submitted' ? 'info' : 'warn', 'outcome', 'classified', {
         status: outcome.status,
         errorCode: outcome.errorCode || '',
@@ -1911,7 +1967,6 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
         polls,
         url: sanitizeUrl(claimPage.url())
       }, { critical: true });
-      await diagnostics?.capturePageState(claimPage, `outcome-${outcome.status}`).catch(() => {});
       return { ...outcome, pageText: lastText.slice(0, 4000) };
     }
 
@@ -1949,7 +2004,7 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
 }
 
 async function saveClaimArtifacts(claimPage, dataDir, prefix, rowNumber, pageText = '', screenshotDelayMs = 0) {
-  faultPoint('during_evidence_write');
+  return lifecycle.saveEvidence(async () => {
   const startedAt = Date.now();
   const artifactId = `${rowNumber}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const screenshotPath = path.resolve(dataDir, `${prefix}-row-${artifactId}.png`);
@@ -1962,7 +2017,7 @@ async function saveClaimArtifacts(claimPage, dataDir, prefix, rowNumber, pageTex
   if (pageText) fs.writeFileSync(textPath, pageText + '\n', { mode: 0o600 });
   try { if (pageText) fs.chmodSync(textPath, 0o600); } catch (_) {}
 
-  const result = { screenshotPath, textPath: pageText ? textPath : '' };
+  const result = { screenshotPath: fs.existsSync(screenshotPath) ? screenshotPath : '', textPath: pageText && fs.existsSync(textPath) ? textPath : '' };
   diag('info', 'evidence', 'saved', {
     prefix,
     durationMs: Date.now() - startedAt,
@@ -1972,8 +2027,19 @@ async function saveClaimArtifacts(claimPage, dataDir, prefix, rowNumber, pageTex
     textBytes: pageText && fs.existsSync(textPath) ? fs.statSync(textPath).size : 0
   });
   return result;
+  });
 }
 
+
+async function saveOptionalClaimArtifacts(...args) {
+  try {
+    return await saveClaimArtifacts(...args);
+  } catch (error) {
+    emit('log', { message: 'Claim evidence could not be saved; the recorded submission outcome is unchanged.' });
+    diag('warn', 'evidence', 'save-failed', { error });
+    return { screenshotPath: '', textPath: '' };
+  }
+}
 
 async function resetToTicketLauncher(page, launcherUrl, username, password) {
   const startedAt = Date.now();
@@ -2024,12 +2090,12 @@ async function processClaim(page, claim, index, total, options = {}) {
   const launcherUrl = opened.launcherUrl;
   await hideBrowserWindow(claimPage);
   if (dryRun) await installDryRunFinalActionGuard(claimPage);
+  let finalActionDispatched = false;
 
   try {
-    const fillResult = diagnostics
-      ? await diagnostics.operation('claim-form.fill', { dryRun }, () => fillClaim(claimPage, claim, { dryRun }))
-      : await fillClaim(claimPage, claim, { dryRun });
-    faultPoint('after_form_completion');
+    const fillResult = await lifecycle.prepareForm(() => diagnostics
+      ? diagnostics.operation('claim-form.fill', { dryRun }, () => fillClaim(claimPage, claim, { dryRun }))
+      : fillClaim(claimPage, claim, { dryRun }));
 
     if (dryRun) {
       const blockedActions = await readDryRunBlockedActions(claimPage);
@@ -2043,7 +2109,7 @@ async function processClaim(page, claim, index, total, options = {}) {
         throw error;
       }
       const pageText = await collectVisibleText(claimPage).catch(() => '');
-      const artifacts = await saveClaimArtifacts(claimPage, dataDir, 'claim-dry-run', claim._csvRowNumber, pageText);
+      const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-dry-run', claim._csvRowNumber, pageText);
       const pageTitle = await claimPage.title().catch(() => '');
       const lastUrl = claimPage.url();
       emit('claim_dry_run', {
@@ -2073,19 +2139,27 @@ async function processClaim(page, claim, index, total, options = {}) {
 
     emit('log', { message: `Clicking Create Ticket for ${trackingNumber}.` });
     diagnostics?.state('final-submission-action');
-    faultPoint('before_final_submission');
-    await clickCreateTicket(claimPage);
-    faultPoint('immediately_after_submission');
-    diagnostics?.state('waiting-for-outcome');
-
+    const baselineText = await collectOutcomeText(claimPage);
     const resultTimeoutMs = Math.max(afterSubmitMs, 45000);
-    emit('claim_wait', { trackingNumber, ms: resultTimeoutMs, mode: 'wait_for_canada_post_confirmation_or_duplicate_error' });
+    const outcome = await lifecycle.runFinalSubmission({
+      click: markPending => clickCreateTicket(claimPage, markPending),
+      markPending: () => {
+        options.markFinalActionPending();
+        finalActionDispatched = true;
+      },
+      onDispatched: () => {
+        diagnostics?.state('waiting-for-outcome');
+        emit('claim_wait', { trackingNumber, ms: resultTimeoutMs, mode: 'wait_for_canada_post_confirmation_or_duplicate_error' });
+      },
+      capture: () => waitForClaimOutcome(claimPage, resultTimeoutMs, trackingNumber, claim._csvRowNumber, dataDir, baselineText),
+      // Store established outcomes before optional evidence, logging and summary I/O.
+      persist: result => options.persistOutcome({ ...result, lastUrl: claimPage.url() })
+    });
 
-    faultPoint('before_confirmation_capture');
-    const outcome = await waitForClaimOutcome(claimPage, resultTimeoutMs, trackingNumber, claim._csvRowNumber, dataDir);
+    await diagnostics?.capturePageState(claimPage, `outcome-${outcome.status}`).catch(() => {});
 
     if (outcome.status === 'submitted') {
-      const artifacts = await saveClaimArtifacts(claimPage, dataDir, 'claim-submitted', claim._csvRowNumber, outcome.pageText);
+      const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-submitted', claim._csvRowNumber, outcome.pageText);
       emit('claim_submitted', {
         row: claim._csvRowNumber,
         trackingNumber,
@@ -2108,7 +2182,7 @@ async function processClaim(page, claim, index, total, options = {}) {
     }
 
     if (outcome.status === 'already_submitted') {
-      const artifacts = await saveClaimArtifacts(claimPage, dataDir, 'claim-already-submitted', claim._csvRowNumber, outcome.pageText);
+      const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-already-submitted', claim._csvRowNumber, outcome.pageText);
       emit('claim_already_submitted', {
         row: claim._csvRowNumber,
         trackingNumber,
@@ -2131,7 +2205,7 @@ async function processClaim(page, claim, index, total, options = {}) {
     }
 
     const rejected = outcome.status === 'rejected';
-    const artifacts = await saveClaimArtifacts(claimPage, dataDir, rejected ? 'claim-rejected' : 'claim-error', claim._csvRowNumber, outcome.pageText, 2600);
+    const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, rejected ? 'claim-rejected' : 'claim-error', claim._csvRowNumber, outcome.pageText, 2600);
     const returnedReason = outcome.reason || '';
     const errorMessage = [outcome.message, returnedReason ? `Returned reason: ${returnedReason}` : '', outcome.pageText ? `Page text saved to ${artifacts.textPath}` : ''].filter(Boolean).join(' ');
     emit(rejected ? 'claim_rejected' : 'claim_error', {
@@ -2159,9 +2233,11 @@ async function processClaim(page, claim, index, total, options = {}) {
     diag('error', 'claim', 'process-error', { error, url: sanitizeUrl(claimPage.url()) }, { critical: true });
     await diagnostics?.capturePageState(claimPage, 'claim-process-error').catch(() => {});
     const pageText = await collectVisibleText(claimPage).catch(() => '');
-    const artifacts = await saveClaimArtifacts(claimPage, dataDir, 'claim-error', claim._csvRowNumber, pageText, 2600);
+    const artifacts = await saveOptionalClaimArtifacts(claimPage, dataDir, 'claim-error', claim._csvRowNumber, pageText, 2600);
     const lastUrl = claimPage.url();
-    const classified = classifyAutomationFailure(error, pageText, lastUrl);
+    const classified = finalActionDispatched
+      ? { status: 'unknown', errorCode: 'RECONCILIATION_REQUIRED' }
+      : { ...classifyAutomationFailure(error, pageText, lastUrl), status: 'failed' };
     emit('claim_error', {
       row: claim._csvRowNumber,
       trackingNumber,
@@ -2262,6 +2338,11 @@ async function main() {
   if (!snapshotPath || !fs.existsSync(snapshotPath)) throw new Error('Reviewed queue snapshot is missing. Refresh and review the claim queue.');
   let queueSnapshot;
   try { queueSnapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')); } catch (_) { throw new Error('Reviewed queue snapshot is invalid.'); }
+  const approvedSnapshotId = Number(process.env.QUEUE_SNAPSHOT_ID || 0);
+  if (!Number.isSafeInteger(approvedSnapshotId) || approvedSnapshotId < 1) throw new Error('Reviewed database queue snapshot identity is missing.');
+  const approvedSnapshot = claimDb.withDatabase(dbPath, db => db.prepare("SELECT snapshot_hash, snapshot_identity, status FROM queue_snapshots WHERE id = ?").get(approvedSnapshotId));
+  if (!approvedSnapshot || approvedSnapshot.status !== 'reviewed' || approvedSnapshot.snapshot_hash !== queueSnapshot.snapshotHash ||
+      approvedSnapshot.snapshot_identity !== queueSnapshot.snapshotIdentity) throw new Error('The queue snapshot does not match the reviewed database record.');
   const policyClaims = allClaims.map(claim => claimQueue.claimInputFromRow(claim, policySettings()));
   const snapshotIntegrity = verifyQueueSnapshot(queueSnapshot, policyClaims);
   if (!snapshotIntegrity.ok) throw new Error(`Reviewed queue snapshot failed integrity validation (${snapshotIntegrity.reason}). Refresh the queue.`);
@@ -2320,6 +2401,8 @@ async function main() {
   await hideBrowserWindow(page);
   const results = [];
   let activeAttemptId = null;
+  let activeTrackingNumber = '';
+  let runFatal = false;
 
   try {
     diagnostics?.state('authenticating');
@@ -2329,10 +2412,9 @@ async function main() {
     await diagnostics?.capturePageState(page, 'authenticated').catch(() => {});
     await hideBrowserWindow(page);
     diagnostics?.state('navigating-to-ticket-launcher');
-    faultPoint('before_navigation');
-    if (diagnostics) await diagnostics.operation('navigation.ticket-launcher', {}, () => navigateToLatePackageTicketLauncher(page));
-    else await navigateToLatePackageTicketLauncher(page);
-    faultPoint('after_navigation');
+    await lifecycle.prepareNavigation(() => diagnostics
+      ? diagnostics.operation('navigation.ticket-launcher', {}, () => navigateToLatePackageTicketLauncher(page))
+      : navigateToLatePackageTicketLauncher(page));
     let ticketLauncherUrl = page.url();
     diagnostics?.state('ticket-launcher-ready', { url: sanitizeUrl(ticketLauncherUrl) });
     await diagnostics?.capturePageState(page, 'ticket-launcher-ready').catch(() => {});
@@ -2345,6 +2427,12 @@ async function main() {
       }
 
       const claim = claimsToRun[i];
+      const readiness = submissionReadiness(claim);
+      const snapshotItem = queueSnapshot.items.find(item => item.trackingNumber === String(claim['Tracking PIN'] || '').trim().toUpperCase());
+      if (!readiness.ready || snapshotItem?.submissionDataHash !== readiness.formHash) {
+        emit('claim_revalidation_blocked', { row: claim._csvRowNumber, trackingNumber: claim['Tracking PIN'], reason: readiness.code || 'SUBMISSION_DATA_CHANGED' });
+        continue;
+      }
       const trackingNumber = required(claim, 'Tracking PIN');
       const policyClaim = claimQueue.claimInputFromRow(claim, policySettings());
       const revalidation = revalidateQueueItem({
@@ -2378,6 +2466,7 @@ async function main() {
         postalCode: claim['Destination Postal Code']
       });
       diagnostics?.state('claim-starting', { claimIndex: i + 1, totalClaims: claimsToRun.length });
+      activeTrackingNumber = trackingNumber;
       activeAttemptId = claimDb.beginClaimAttempt(dbPath, {
         runId,
         dryRun,
@@ -2395,13 +2484,18 @@ async function main() {
       });
 
       diagnostics?.record('info', 'database', 'claim-attempt-created', { attemptId: activeAttemptId, dryRun });
+      const processOptions = {
+        dryRun,
+        markFinalActionPending: () => claimDb.markFinalActionPending(dbPath, activeAttemptId),
+        persistOutcome: outcome => claimDb.completeClaimAttempt(dbPath, activeAttemptId, {
+          ...outcome, lastUrl: outcome.lastUrl || page.url()
+        })
+      };
       const result = diagnostics
-        ? await diagnostics.operation('claim.process', { claimIndex: i + 1, totalClaims: claimsToRun.length }, () => processClaim(page, claim, i, claimsToRun.length, { dryRun }))
-        : await processClaim(page, claim, i, claimsToRun.length, { dryRun });
-      results.push(result);
+        ? await diagnostics.operation('claim.process', { claimIndex: i + 1, totalClaims: claimsToRun.length }, () => processClaim(page, claim, i, claimsToRun.length, processOptions))
+        : await processClaim(page, claim, i, claimsToRun.length, processOptions);
       diagnostics?.record(result.ok ? 'info' : 'warn', 'claim', 'result', result, { critical: !result.ok });
-      faultPoint('during_database_write');
-      claimDb.completeClaimAttempt(dbPath, activeAttemptId, {
+      const stored = lifecycle.completeWorkerAttempt(dbPath, activeAttemptId, {
         status: result.status === 'dry_run_ready'
           ? 'dry_run_ready'
           : (result.status === 'submitted' || result.status === 'already_submitted' || result.status === 'rejected' || result.status === 'failed' || result.status === 'unknown'
@@ -2415,6 +2509,7 @@ async function main() {
         lastUrl: result.lastUrl || page.url(),
         pageTitle: result.pageTitle || await page.title().catch(() => '')
       });
+      results.push({ ...result, status: stored.status, confirmationNumber: stored.confirmation_number, ok: ['submitted', 'dry_run_ready'].includes(stored.status) });
       diagnostics?.record('info', 'database', 'claim-attempt-completed', {
         attemptId: activeAttemptId,
         status: result.status,
@@ -2437,6 +2532,7 @@ async function main() {
       }
     }
   } catch (error) {
+    runFatal = true;
     diagnostics?.state('run-error', { error });
     diagnostics?.record('error', 'run', 'fatal-error', { error }, { critical: true });
     await diagnostics?.capturePageState(page, 'run-fatal-error').catch(() => {});
@@ -2446,8 +2542,9 @@ async function main() {
     const artifacts = await saveClaimArtifacts(page, dataDir, 'claim-error-global', Date.now(), pageText, 2600).catch(() => ({ screenshotPath: '', textPath: '' }));
     const message = `Claim process error: ${error.message}`;
     if (activeAttemptId) {
-      claimDb.completeClaimAttempt(dbPath, activeAttemptId, {
-        status: 'unknown',
+      const current = claimDb.latestAttemptState(dbPath, activeTrackingNumber);
+      const stored = claimDb.completeClaimAttempt(dbPath, activeAttemptId, {
+        status: current?.submission_stage === 'pre_submission' ? 'failed' : 'unknown',
         message,
         errorCode: classified.errorCode,
         screenshotPath: artifacts.screenshotPath,
@@ -2456,7 +2553,9 @@ async function main() {
         pageTitle: await page.title().catch(() => '')
       });
       activeAttemptId = null;
-      diagnostics?.clearClaim({ status: 'unknown', errorCode: classified.errorCode });
+      results.push({ ok: stored.status === 'submitted', status: stored.status, trackingNumber: activeTrackingNumber,
+        confirmationNumber: stored.confirmation_number, error: stored.message, errorCode: stored.error_code });
+      diagnostics?.clearClaim({ status: stored.status, errorCode: stored.error_code });
     }
     emit('claim_error', {
       row: 'global',
@@ -2466,23 +2565,17 @@ async function main() {
       screenshotPath: artifacts.screenshotPath,
       textPath: artifacts.textPath
     });
-    results.push({
-      ok: false,
-      status: classified.status,
-      row: 'global',
-      trackingNumber: '—',
-      error: message,
-      errorCode: classified.errorCode,
-      screenshotPath: artifacts.screenshotPath,
-      textPath: artifacts.textPath,
-      lastUrl,
-      pageTitle: await page.title().catch(() => '')
-    });
   } finally {
     diagnostics?.state('closing-browser');
-    if (diagnostics) await diagnostics.operation('browser.close', {}, () => browserSession.close().catch(() => {}));
-    else await browserSession.close().catch(() => {});
-    faultPoint('during_process_termination');
+    try {
+      await lifecycle.terminateWorker(() => diagnostics
+        ? diagnostics.operation('browser.close', {}, () => browserSession.close().catch(() => {}))
+        : browserSession.close().catch(() => {}));
+    } catch (error) {
+      runFatal = true;
+      emit('log', { message: 'Worker termination was interrupted; recorded claim outcomes are preserved.' });
+      diag('warn', 'run', 'termination-interrupted', { error });
+    }
   }
 
   const summaryPath = path.resolve(dataDir, 'claim-run-summary.json');
@@ -2508,7 +2601,7 @@ async function main() {
 
   // Approved, duplicate, rejected and dry-run-ready are ordinary business
   // outcomes. Only submission/automation errors make the worker fail.
-  if (failed > 0) process.exitCode = 1;
+  if (failed > 0 || runFatal) process.exitCode = 1;
 }
 
 function finishCli(exit = code => process.exit(code), stdout = process.stdout) {

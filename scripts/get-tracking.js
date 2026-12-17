@@ -289,6 +289,7 @@ async function main() {
         () => trackingClient.getTracking(pin, credentials, { environment: apiEnvironment, includeSanitizedStructure: structureExport, signal: cancellation.signal }),
         { signal: cancellation.signal }
       );
+      const retrievedAt = resumed?.savedAt || new Date().toISOString();
       const detail = detailResponse?.detail;
       breaker.success();
       const canonicalShipment = resumed?.item.canonicalShipment || buildCanonicalShipment({ detail, row, trackingNumber: pin });
@@ -361,7 +362,9 @@ async function main() {
       const input = classificationInput;
       const output = outputRow(input, classification, safeCanonicalShipment);
       const stagedItem = validateTrackingStagingItem({ pin, canonicalShipment, rawEvents: [], classification, classificationInput });
-      checkpoint?.save(stagedItem, semantics);
+      // Terminal-cache entries are permanent verified evidence, not interrupted
+      // API retrievals. Never renew the age of resumed checkpoint evidence.
+      if (!resumed?.terminalCache) checkpoint?.save(stagedItem, semantics, retrievedAt);
       if (process.env.DATABASE_PATH) pendingDatabaseWrites.push(stagedItem);
       checked += 1;
       const overdueState = canonicalShipment.normalizedStatus !== DELIVERY_STATES.DELIVERED && Boolean(input.expectedDeliveryDate && input.expectedDeliveryDate < new Date().toISOString().slice(0, 10));

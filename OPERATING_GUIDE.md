@@ -1,6 +1,6 @@
 # Canada Post Claim Runner operating guide
 
-Public stable is **0.4.6**. This guide describes the unreleased improvement branch `feature/product-improvements-v046`, based on the verified v0.4.6 source. The package version is 0.4.7 (release candidate); this is not a new public release. See [baseline evidence](docs/PRODUCT_BASELINE.md).
+This guide describes the unreleased **v0.4.8** reliability update based on v0.4.7 on main. No public release artifacts are changed. See [baseline evidence](docs/PRODUCT_BASELINE.md).
 
 The interface has two steps: **1. Import and identify late shipments; 2. Submit selected claims**. Historical internal identifiers still call tracking “step2” and submission “step3”; they are not three user-facing steps.
 
@@ -14,17 +14,17 @@ Submission uses only Electron's built-in browser. Its queue contains only action
 
 | Item | Current value |
 | --- | --- |
-| Application | `0.4.7` |
-| Database schema | `9` |
+| Application | `0.4.8` |
+| Database schema | `10` |
 | EST parser/schema | `est-import-v5` |
 | Tracking API contract | `1.0.0` |
 | Tracking parser | `tracking-details-official-v5` |
 | Tracking pacing | sequential, `3100 ms` minimum plus `0–100 ms` positive jitter |
 | Tracking test gateway | `https://api-stg.canadapost-postescanada.ca` |
 | Tracking production gateway | `https://api.canadapost-postescanada.ca` |
-| Linux artifact | `Canada.Post.Claim.Runner-0.4.7-linux-x86_64.AppImage` |
-| Windows artifact | `Canada.Post.Claim.Runner-0.4.7-win-x64.exe` |
-| macOS artifact | `Canada.Post.Claim.Runner-0.4.7-mac-universal.dmg` (publish only if Developer ID signed and notarized) |
+| Linux artifact | `Canada.Post.Claim.Runner-0.4.8-linux-x86_64.AppImage` |
+| Windows artifact | `Canada.Post.Claim.Runner-0.4.8-win-x64.exe` |
+| macOS artifact | `Canada.Post.Claim.Runner-0.4.8-mac-universal.dmg` (publish only if Developer ID signed and notarized) |
 
 ## Supported workflow
 
@@ -54,7 +54,7 @@ One local profile belongs to one customer number and website username. In Settin
 
 For another business, quit the app and launch it with `CANADA_POST_CLAIM_RUNNER_BUSINESS_PROFILE=business-name` in its environment. Names use 1–48 lowercase letters, digits or hyphens. This creates separate app data, credentials, Chromium sessions, histories, refunds, caches and logs under the normal data folder's `-business-profiles` sibling. It does not copy legacy files. Set up and verify the new business independently. There is no in-app account switch or automatic reassignment. Username changes require a reviewed migration; do not edit the ownership record by hand.
 
-Schema 8 upgrades to schema 9 through the existing verified backup and transactional migration process. Keep the pre-migration backup: an older binary cannot open schema 9 safely. No automatic downgrade is offered.
+Schema 9 upgrades to schema 10 through the verified backup and transactional migration process. Previously failed live attempts without a reliable submission stage require manual reconciliation; new pre-submit failures retain safe retry eligibility. Keep the pre-migration backup: an older binary cannot open schema 10 safely. No automatic downgrade is offered.
 
 ## Stop, resume and outstanding shipments
 

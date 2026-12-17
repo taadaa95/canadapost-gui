@@ -120,7 +120,7 @@ try {
   const imported = claimDb.importLegacyData(legacyDb, legacyRoot);
   assert.strictEqual(imported.imported, true);
   assert.strictEqual(claimDb.importLegacyData(legacyDb, legacyRoot).imported, false);
-  assert.strictEqual(claimDb.latestAttemptState(legacyDb, 'LEGACY1').status, 'failed');
+  assert.strictEqual(claimDb.latestAttemptState(legacyDb, 'LEGACY1').status, 'unknown');
   assert.strictEqual(claimDb.latestAttemptState(legacyDb, 'LEGACY2').status, 'unknown');
   assert.strictEqual(claimDb.listClaimHistory(legacyDb, { search: 'REF-1' }).length, 1);
 

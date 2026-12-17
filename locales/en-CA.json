@@ -1261,5 +1261,12 @@
   "backup.createdSimple": "Encrypted backup created.",
   "backup.restoredSimple": "Backup restored. History and settings refreshed.",
   "backup.extensionRequired": "Choose a file ending in .cpcrbackup.",
-  "backup.restoreWarning": "Restoring an older backup can remove newer submission records from the active history. Verify any claims submitted since that backup before submitting again."
+  "backup.restoreWarning": "Local submission protections are preserved where history can be safely reconciled. Conflicting or incompatible history blocks restoration. On a fresh installation, the backup may not include claims made after its creation: verify these with Canada Post before submitting again.",
+  "product.STEP3_TRACKING_INVALID": "Invalid or missing tracking number. Correct the source shipment and run the tracking check again.",
+  "product.STEP3_REFERENCE_INVALID": "Invalid or missing reference number. Correct the source shipment and run the tracking check again.",
+  "product.STEP3_POSTAL_INVALID": "Invalid or missing destination postal code. Correct the source shipment and run the tracking check again.",
+  "product.BACKUP_HISTORY_CONFLICT": "Backup history conflicts with the local submission or privacy history. No data was replaced. Use a consistent newer backup or reconcile the history before restoring.",
+  "product.BACKUP_RESTORE_RECOVERY_REQUIRED": "A backup restore was interrupted. Restart the app to recover safely before continuing.",
+  "step3.preflight.check.claim-data.label": "Incomplete claim information",
+  "step3.preflight.check.claim-data.action": "Review blocked candidates, correct their source records and run tracking again."
 }

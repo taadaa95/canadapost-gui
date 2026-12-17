@@ -23,7 +23,7 @@ for (const id of ['historySearch', 'historySort', 'historyStatusFilter', 'histor
   assert(html.includes(`id="${id}"`));
 }
 assert.doesNotMatch(read('lib/claim-database.js'), /financial_outcome_eligible|financialOutcomeEligible/);
-assert.match(read('lib/database-migrations.js'), /SCHEMA_VERSION\s*=\s*9/);
+assert.match(read('lib/database-migrations.js'), /SCHEMA_VERSION\s*=\s*10/);
 assert.match(read('lib/database-migrations.js'), /claim_outcomes/);
 assert.match(read('lib/privacy-deletion.js'), /claim_outcomes/);
-console.log('Financial UI and IPC retired; History, schedules, schema 9 and privacy support retained.');
+console.log('Financial UI and IPC retired; History, schedules, schema 10 and privacy support retained.');

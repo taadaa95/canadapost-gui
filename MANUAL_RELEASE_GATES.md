@@ -41,7 +41,7 @@ Kris performs physical, visual, and live release testing against the exact check
 
 Do not publish `v0.4.4` until these gates are complete and Kris explicitly approves the exact packages.
 
-## v0.4.7 candidate gates (pending)
+## v0.4.7 baseline gates (historical)
 
 - Record the exact reviewed source SHA and SHA-256 of each native candidate.
 - Verify schema 8 to 9 migration against a protected copy, including backup/restore and existing history; never downgrade a schema-9 database.

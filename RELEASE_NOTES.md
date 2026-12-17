@@ -1,6 +1,15 @@
 # Release notes
 
-## Canada Post Claim Runner 0.4.7 — release candidate (unpublished)
+## Canada Post Claim Runner 0.4.8 — unreleased reliability update
+
+- Strict confirmation and duplicate detection; contradictory or incomplete final-action responses require manual reconciliation.
+- Durable pre-click submission-stage protection; capture confirmed outcomes before optional evidence writes.
+- Submission readiness checks for incomplete claim fields without changing tracking eligibility.
+- Same-profile backup reconciliation and fail-closed conflict/privacy checks; SQLite rollback snapshot and restore journal.
+- Rejected and global claim evidence included in backup/retention allowlists.
+- Interrupted tracking evidence expires based on original retrieval, not subsequent resume writes.
+
+## Canada Post Claim Runner 0.4.7 — main baseline
 
 - Requires the original Delivery Standard and preserves unresolved and outstanding late candidates across audits.
 - Adds verified local business ownership, account isolation and interrupted tracking recovery.

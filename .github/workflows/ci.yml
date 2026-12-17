@@ -11,6 +11,7 @@ on:
         feature/dev10-step3-executable-queue,
         feature/dev11-beta-release-hardening,
         feature/product-improvements-v046,
+        feature/v0.4.8-reliability,
       ]
   pull_request:
   workflow_dispatch:
@@ -152,9 +153,9 @@ jobs:
         run: |
           tag="ci-transfer-linux-${{ github.run_id }}"
           node scripts/ci-transfer.js pack .ci-transfer \
-            dist/packages/Canada.Post.Claim.Runner-0.4.7-linux-x86_64.AppImage \
+            dist/packages/Canada.Post.Claim.Runner-0.4.8-linux-x86_64.AppImage \
             dist/release-metadata/SHA256SUMS.txt \
-            dist/release-metadata/releases/v0.4.7.json \
+            dist/release-metadata/releases/v0.4.8.json \
             dist/release-metadata/package-size-linux.json \
             dist/release-metadata/release-provenance-linux.json
           git config user.name github-actions
@@ -205,9 +206,9 @@ jobs:
         run: |
           $tag = "ci-transfer-windows-${{ github.run_id }}"
           node scripts/ci-transfer.js pack .ci-transfer `
-            "dist/packages/Canada.Post.Claim.Runner-0.4.7-win-x64.exe" `
+            "dist/packages/Canada.Post.Claim.Runner-0.4.8-win-x64.exe" `
             "dist/release-metadata/SHA256SUMS.txt" `
-            "dist/release-metadata/releases/v0.4.7.json" `
+            "dist/release-metadata/releases/v0.4.8.json" `
             "dist/release-metadata/package-size-windows.json" `
             "dist/release-metadata/release-provenance-windows.json"
           git config user.name github-actions
@@ -301,7 +302,7 @@ jobs:
       - name: Notarize, staple, and verify DMG
         if: steps.mac_credentials.outputs.signed == 'true'
         run: |
-          dmg="dist/packages/Canada.Post.Claim.Runner-0.4.7-mac-universal.dmg"
+          dmg="dist/packages/Canada.Post.Claim.Runner-0.4.8-mac-universal.dmg"
           xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
@@ -313,9 +314,9 @@ jobs:
         run: |
           tag="ci-transfer-macos-${{ github.run_id }}"
           node scripts/ci-transfer.js pack .ci-transfer \
-            dist/packages/Canada.Post.Claim.Runner-0.4.7-mac-universal.dmg \
+            dist/packages/Canada.Post.Claim.Runner-0.4.8-mac-universal.dmg \
             dist/release-metadata/SHA256SUMS.txt \
-            dist/release-metadata/releases/v0.4.7.json \
+            dist/release-metadata/releases/v0.4.8.json \
             dist/release-metadata/package-size-macos.json \
             dist/release-metadata/release-provenance-macos.json
           git config user.name github-actions

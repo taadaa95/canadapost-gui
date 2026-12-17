@@ -111,7 +111,7 @@ function assertProductSurfaceCleanup() {
   assert.doesNotMatch(main, /Step 2 is blocked until .*Test API connection with one shipment/,
     'Normal Step 2 must not depend on removed diagnostic controls');
   assert.match(main, /tracking:discardIncomplete/);
-  assert.match(migrations, /const SCHEMA_VERSION = 9;/);
+  assert.match(migrations, /const SCHEMA_VERSION = 10;/);
 }
 
 function testFreshTrackingDefault() {

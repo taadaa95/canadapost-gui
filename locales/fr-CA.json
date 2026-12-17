@@ -1261,5 +1261,12 @@
   "backup.createdSimple": "Sauvegarde chiffrée créée.",
   "backup.restoredSimple": "Sauvegarde restaurée. Historique et paramètres actualisés.",
   "backup.extensionRequired": "Choisissez un fichier dont le nom se termine par .cpcrbackup.",
-  "backup.restoreWarning": "La restauration d’une ancienne sauvegarde peut retirer les soumissions plus récentes de l’historique actif. Vérifiez les réclamations soumises depuis cette sauvegarde avant de les soumettre de nouveau."
+  "backup.restoreWarning": "Les protections locales contre les doublons sont conservées si les historiques peuvent être réconciliés de façon sécuritaire. Un conflit bloque la restauration. Sur une nouvelle installation, vérifiez auprès de Postes Canada les demandes faites après la date de sauvegarde avant de soumettre de nouveau.",
+  "product.STEP3_TRACKING_INVALID": "Numéro de repérage manquant ou invalide. Corrigez l’envoi source, puis relancez la vérification du repérage.",
+  "product.STEP3_REFERENCE_INVALID": "Numéro de référence manquant ou invalide. Corrigez l’envoi source, puis relancez la vérification du repérage.",
+  "product.STEP3_POSTAL_INVALID": "Code postal de destination manquant ou invalide. Corrigez l’envoi source, puis relancez la vérification du repérage.",
+  "product.BACKUP_HISTORY_CONFLICT": "La sauvegarde est incompatible avec l’historique local des soumissions ou des suppressions de données. Aucune donnée n’a été remplacée. Utilisez une sauvegarde plus récente et cohérente ou réconciliez l’historique avant la restauration.",
+  "product.BACKUP_RESTORE_RECOVERY_REQUIRED": "Une restauration de sauvegarde a été interrompue. Redémarrez l’application pour récupérer les données de façon sécuritaire.",
+  "step3.preflight.check.claim-data.label": "Renseignements de réclamation incomplets",
+  "step3.preflight.check.claim-data.action": "Examinez les candidats bloqués, corrigez les données sources et relancez le repérage."
 }
