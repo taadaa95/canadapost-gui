@@ -11,7 +11,8 @@ const SCENARIOS = Object.freeze([
   'server-error', 'changed-selector', 'ambiguous-submit', 'delayed-submit',
   'browser-crash', 'worker-crash', 'missing-stage', 'rejection', 'timeout',
   'uncertain-confirmation', 'invalid-ticket', 'not-created', 'fr-enter-number',
-  'fr-not-submitted', 'duplicate-question', 'hidden-confirmation', 'stale-confirmation'
+  'fr-not-submitted', 'duplicate-question', 'hidden-confirmation', 'stale-confirmation',
+  'contradictory-en', 'contradictory-fr', 'historical-failure', 'stale-case', 'unrelated-regions', 'split-success'
 ]);
 
 function escapeHtml(value) {
@@ -73,7 +74,7 @@ function claimHtml(url, scenario) {
   if (stage === 'final') {
     const script = `document.querySelector('button').addEventListener('click',event=>{event.preventDefault();location.href='${next('outcome')}';});`;
     return page('Final review', '<button type="button">Create Ticket</button>' +
-      (scenario === 'stale-confirmation' ? '<p>Previous ticket number: QA-12345</p>' : ''), script);
+      (scenario === 'stale-confirmation' ? '<p>Previous ticket number: QA-12345</p>' : scenario === 'stale-case' ? '<p>Previous ticket number: cp-1234567</p>' : ''), script);
   }
   const outcomes = {
     success: 'Your request was submitted. Confirmation number: QA-12345',
@@ -88,6 +89,10 @@ function claimHtml(url, scenario) {
     'fr-enter-number': 'Saisissez votre numéro de confirmation : CP-1234567',
     'fr-not-submitted': 'La demande n’a pas été soumise. Numéro de confirmation : CP-1234567',
     'duplicate-question': 'Have you already received a refund request for this package?',
+    'contradictory-en': 'Thank you. Service ticket number: CP-1234567. Your submission was unsuccessful.',
+    'contradictory-fr': 'Votre demande a été soumise. Numéro de confirmation : CP-1234567. Échec de la soumission.',
+    'historical-failure': 'Your last request was submitted on December 1. Confirmation number: CP-1234567. Your new claim failed.',
+    'stale-case': 'Your ticket was created. Ticket number: CP-1234567',
     'stale-confirmation': 'Your request was submitted. Confirmation number: QA-12345',
     'worker-crash': 'Synthetic worker crash checkpoint reached.',
     'browser-crash': 'Synthetic browser crash checkpoint reached.'
@@ -95,6 +100,8 @@ function claimHtml(url, scenario) {
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
   }
+  if (scenario === 'split-success') return page('Ticket outcome', '<div role="status"><div>Your ticket was created.</div><div>Ticket number: Cp-1234567</div></div>');
+  if (scenario === 'unrelated-regions') return page('Ticket outcome', '<section><p>Your request was submitted.</p></section><aside><p>Confirmation number: CP-1234567</p></aside>');
   if (scenario === 'hidden-confirmation') return page('Ticket outcome', '<p>Processing your request.</p><p style="opacity:0">Your request was submitted. Confirmation number: QA-12345</p><p hidden>An inquiry of this type already exists.</p>');
   return page('Ticket outcome', `<p role="status">${escapeHtml(outcomes[scenario] || outcomes.success)}</p>`);
 }

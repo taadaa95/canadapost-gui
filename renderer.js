@@ -510,6 +510,7 @@ Object.assign(state, {
   submitted: 0,
   alreadySubmitted: 0,
   unknown: 0,
+  blocked: 0,
   rejected: 0,
   failed: 0,
   submitTotal: 0,
@@ -681,7 +682,7 @@ function updateNotificationIndicator() {
 }
 
 function processedClaims() {
-  return state.submitted + state.alreadySubmitted + state.rejected + state.failed + state.unknown;
+  return state.submitted + state.alreadySubmitted + state.rejected + state.failed + state.unknown + state.blocked;
 }
 
 function formatDuration(ms) {
@@ -714,7 +715,7 @@ function safeCell(value, fallback = '—') {
 function outcomeClass(kind) {
   if (kind === 'submitted') return 'ops-good';
   if (kind === 'already') return 'ops-already';
-  if (kind === 'unknown') return 'ops-warn';
+  if (kind === 'unknown' || kind === 'blocked') return 'ops-warn';
   if (kind === 'failed') return 'ops-bad';
   if (kind === 'captcha') return 'ops-captcha';
   if (kind === 'warning') return 'ops-warn';
@@ -724,7 +725,7 @@ function outcomeClass(kind) {
 function outcomeRowClass(kind) {
   if (kind === 'submitted') return 'outcome-submitted';
   if (kind === 'already') return 'outcome-already';
-  if (kind === 'unknown') return 'outcome-warning';
+  if (kind === 'unknown' || kind === 'blocked') return 'outcome-warning';
   if (kind === 'failed') return 'outcome-failed';
   if (kind === 'captcha') return 'outcome-captcha';
   if (kind === 'warning') return 'outcome-warning';
@@ -733,7 +734,7 @@ function outcomeRowClass(kind) {
 
 function pillKind(kind) {
   if (kind === 'submitted') return 'good';
-  if (kind === 'already' || kind === 'unknown') return 'warn';
+  if (kind === 'already' || kind === 'unknown' || kind === 'blocked') return 'warn';
   if (kind === 'failed') return 'bad';
   if (kind === 'captcha') return 'bad';
   return '';
@@ -798,7 +799,7 @@ function addNeedsReview(kind, tracking, issue, row = '—', screenshotPath = '',
     tracking: tracking || '—',
     issue: issue || 'Needs review',
     result: issue || 'Needs review',
-    status: kind === 'unknown' ? 'Unknown outcome' : kind === 'already' ? 'Already submitted' : 'Needs review',
+    status: kind === 'unknown' ? 'Unknown outcome' : kind === 'blocked' ? 'Blocked' : kind === 'already' ? 'Already submitted' : 'Needs review',
     row: row || '—',
     source: 'Needs Review',
     screenshotPath: screenshotPath || detail.screenshotPath || ''
@@ -820,7 +821,7 @@ function createCell(text, className = '') {
 function localizedInterfaceValue(value) {
   const text = String(value || '');
   const keys = {
-    Submitted: 'outcome.submitted', 'Already submitted': 'outcome.alreadySubmitted', Failed: 'outcome.failed', 'Unknown outcome': 'history.status.unknown',
+    Blocked: 'runStatus.blocked', Submitted: 'outcome.submitted', 'Already submitted': 'outcome.alreadySubmitted', Failed: 'outcome.failed', 'Unknown outcome': 'history.status.unknown',
     'Rejected / ineligible': 'outcome.rejected', 'CAPTCHA detected': 'outcome.captcha', 'Needs review': 'outcome.needsReview',
     'Duplicate claim': 'outcome.duplicateClaim', 'Claim result received': 'outcome.resultReceived', 'In progress': 'status.inProgress',
     'Manual verification required': 'runStatus.manualVerification', 'Paused for operator': 'outcome.pausedForOperator',
@@ -851,6 +852,7 @@ function resultDetailText(item) {
   if (item.issue) return localizedInterfaceValue(item.issue);
   if (item.kind === 'submitted') return tr('results.confirmedByCanadaPost', 'Confirmed by Canada Post success page');
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
+  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
   if (item.kind === 'already') return tr('results.duplicateDetected', 'Duplicate claim detected by Canada Post');
   if (item.kind === 'failed') return item.message || tr('results.needsAttention', 'Needs attention');
   if (item.kind === 'captcha') return item.message || tr('results.captchaCaptured', 'CAPTCHA screenshot captured; solve manually in browser');
@@ -981,8 +983,8 @@ function updateCounters() {
   setText('failed', state.failed);
   const outcomeCounts = $('step3OutcomeCounts');
   if (outcomeCounts) {
-    outcomeCounts.hidden = !(state.unknown || state.failed || state.submitted || state.alreadySubmitted || state.rejected);
-    setLocalizedText(outcomeCounts, 'event.submit.outcomeCounts', { submitted: state.submitted, duplicate: state.alreadySubmitted, rejected: state.rejected, unknown: state.unknown, failed: state.failed }, 'Submitted: {submitted} · Existing: {duplicate} · Rejected: {rejected} · Unknown: {unknown} · Failed: {failed}');
+    outcomeCounts.hidden = !(state.unknown || state.blocked || state.failed || state.submitted || state.alreadySubmitted || state.rejected);
+    setLocalizedText(outcomeCounts, 'event.submit.outcomeCounts', { submitted: state.submitted, duplicate: state.alreadySubmitted, rejected: state.rejected, unknown: state.unknown, blocked: state.blocked, failed: state.failed }, 'Submitted: {submitted} · Existing: {duplicate} · Rejected: {rejected} · Unknown: {unknown} · Blocked: {blocked} · Failed: {failed}');
   }
   setText('submitTotal', state.submitTotal);
 
@@ -1043,6 +1045,7 @@ function resetStepUi(stepId) {
     state.rejected = 0;
     state.failed = 0;
     state.unknown = 0;
+    state.blocked = 0;
     state.submitTotal = 0;
     resetResultsData();
   }
@@ -1143,6 +1146,7 @@ function resultTitle(item) {
   if (!item) return tr('results.detailTitle', 'Result detail');
   if (item.kind === 'submitted') return tr('results.title.submitted', 'Submitted successfully');
   if (item.kind === 'unknown') return tr('history.status.unknown');
+  if (item.kind === 'blocked') return tr('runStatus.blocked');
   if (item.kind === 'already') return tr('results.title.already', 'Already submitted / duplicate claim');
   if (item.kind === 'failed') return tr('results.title.failed', 'Failed claim / needs review');
   if (item.kind === 'captcha') return tr('results.title.captcha', 'CAPTCHA detected / manual action required');
@@ -1157,6 +1161,7 @@ function resultExplanation(item) {
   }
 
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
+  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
   if (item.kind === 'already') {
     return trf('results.explanation.already', { message: item.message || tr('results.expectedDuplicateMessage') });
   }
@@ -1180,6 +1185,7 @@ function resultDecision(item) {
   }
 
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
+  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
   if (item.kind === 'already') {
     return trf('results.decision.already', { screenshot: item.screenshotPath ? basename(item.screenshotPath) : tr('results.notAvailable') });
   }
@@ -1780,6 +1786,17 @@ function describeEvent(stage, event) {
       setActionLocalized('event.submit.rejectedAction', { tracking: event.trackingNumber }, 'Rejected by Canada Post: {tracking}', 'step3');
       return trf('event.submit.rejectedLog', { row: event.row, tracking: event.trackingNumber, message: localizedEventMessage || event.message }, 'REJECTED row {row}, {tracking}: {message}');
     }
+    if (type === 'claim_revalidation_blocked') {
+      state.blocked += 1;
+      const instruction = tr('event.submit.blockedInstruction');
+      const detail = detailForEvent('blocked', event, 'Blocked', { issue: instruction, message: instruction });
+      updateCurrentItem({ tracking: event.trackingNumber, row: event.row, step: 'Claim result received', result: 'Blocked', kind: 'blocked' });
+      addRecentResult('blocked', event.trackingNumber, 'Blocked', event.row, detail);
+      addNeedsReview('blocked', event.trackingNumber, instruction, event.row, '', detail);
+      setActionLocalized('event.submit.blockedInstruction', {}, instruction, 'step3');
+      setStatus('Warnings', 'warn', 'step3');
+      return instruction;
+    }
     if (type === 'claim_error') {
       const unknown = event.status === 'unknown';
       const result = unknown ? 'Unknown outcome' : 'Failed';
@@ -1808,8 +1825,8 @@ function describeEvent(stage, event) {
       finishBuiltinBrowserActivity(tr('event.submit.runCompleteActivity', 'Submission run complete'));
       operations.finishedAt = Date.now();
       updateCurrentItem({ step: 'Submission complete', result: 'Done', kind: '' });
-      setStatus('Complete', event.unknown ? 'warn' : 'good', 'step3');
-      const summary = trf('event.submit.complete', { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, failed: event.failed }, 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Submission errors: {failed}.');
+      setStatus(event.blocked && event.blocked === event.total ? 'Blocked' : event.unknown || event.blocked ? 'Warnings' : 'Complete', event.unknown || event.blocked ? 'warn' : 'good', 'step3');
+      const summary = trf('event.submit.complete', { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, blocked: event.blocked || 0, failed: event.failed }, 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Blocked (refresh and review): {blocked}, Submission errors: {failed}.');
       setAction(summary, 'step3');
       stopOperationsTimer();
       refreshHistory().catch(() => {});
@@ -3014,7 +3031,7 @@ window.cpApp.onRun((payload) => {
   if (payload.status === 'blocked') {
     operations.finishedAt ||= Date.now();
     stopOperationsTimer();
-    setStatus('Blocked', 'bad', step);
+    setStatus('Blocked', step === 'step3' && state.blocked ? 'warn' : 'bad', step);
   }
   if (payload.status === 'diagnostic_complete') {
     operations.finishedAt ||= Date.now();
@@ -3028,7 +3045,7 @@ window.cpApp.onRun((payload) => {
     stopOperationsTimer();
     setStatus('Stopped', 'warn', step);
   }
-  if (payloadMessage && !(step === 'step3' && ['complete', 'complete_with_warnings'].includes(payload.status) && state.unknown)) {
+  if (payloadMessage && !(step === 'step3' && ['complete', 'complete_with_warnings', 'blocked'].includes(payload.status) && (state.unknown || state.blocked))) {
     if (payloadMessageKey) setActionLocalized(payloadMessageKey, payload.messageValues || {}, payload.messageKey ? (payload.message || '') : '', step);
     else setAction(payloadMessage, step);
     log(payloadMessage, '', step);

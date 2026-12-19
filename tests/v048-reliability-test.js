@@ -10,7 +10,7 @@ const profile = require('../lib/account-profile');
 const queue = require('../lib/step3-queue-service');
 const { submissionReadiness, readClaimsCsv } = require('../lib/claim-queue');
 const { classifyEligibility } = require('../lib/policy-engine');
-const { classifyClaimOutcome, extractConfirmationNumber } = require('../lib/step3/outcome');
+const { classifyClaimOutcome, extractConfirmationNumber, summarizeClaimResults } = require('../lib/step3/outcome');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const { faultPoint } = require('../lib/fault-injection');
 const { TrackingCheckpoint, hasUsableCheckpoint } = require('../lib/tracking-checkpoint');
@@ -64,6 +64,13 @@ function testOutcomes() {
     ['Confirmation number: CP-1234567. Confirmation number: CP-7654321', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567. Something went wrong.', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567. An inquiry of this type already exists for this tracking number.', 'unknown'],
+    ['Thank you. Service ticket number: CP-1234567. Your submission was unsuccessful.', 'unknown'],
+    ['Votre demande a été soumise. Numéro de confirmation : CP-1234567. Échec de la soumission.', 'unknown'],
+    ['Your last request was submitted on December 1. Confirmation number: CP-1234567. Your new claim failed.', 'unknown'],
+    ['Your request has been submitted. Confirmation number: CP-1234567. We failed to process your claim.', 'unknown'],
+    ['Votre demande a été soumise. Numéro de confirmation : CP-1234567. La transmission a échoué.', 'unknown'],
+    ['Your last request was submitted. Confirmation number: CP-1234567.', 'unknown'],
+    ['Your request was submitted.\n\nHelp\n\nConfirmation number: CP-1234567', 'unknown'],
     ['Thank you. Service ticket number: CP-1234567', 'submitted'],
     ['Confirmation # ABCD-9988', 'unknown'],
     ['Your request was submitted. Confirmation number: QA-12345', 'submitted'],
@@ -184,6 +191,16 @@ function testReadiness() {
   assert.throws(() => db.verifyReviewedFormData(database, selected.trackingNumber, selected.submissionDataHash), error => error.code === 'STEP3_FORM_CHANGED');
   assert.throws(() => db.beginClaimAttempt(database, { trackingNumber: selected.trackingNumber, submissionDataHash: selected.submissionDataHash }), error => error.code === 'STEP3_FORM_CHANGED');
   assert.equal(db.listClaimHistory(database).length, 0);
+  const worker = require('../scripts/submit-claims');
+  const reviewed = worker.revalidateReviewedClaim(database, row, JSON.parse(fs.readFileSync(snapshot.snapshotPath)));
+  assert.deepEqual(reviewed, { allowed: false, reason: 'STEP3_FORM_CHANGED' });
+  const results = [], events = [];
+  worker.recordBlockedClaim(results, row, reviewed.reason, '', (type, event) => events.push({ type, ...event }));
+  assert.equal(results[0].status, 'blocked');
+  assert.equal(results[0].errorCode, 'STEP3_FORM_CHANGED');
+  assert.equal(events[0].type, 'claim_revalidation_blocked');
+  assert.equal(db.listClaimHistory(database).length, 0);
+  assert.throws(() => worker.revalidateReviewedClaim(root, row, JSON.parse(fs.readFileSync(snapshot.snapshotPath))), error => error.code !== 'STEP3_FORM_CHANGED');
   db.withDatabase(database, c => c.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run(selected.referenceNumber, selected.trackingNumber));
   const attempt = db.beginClaimAttempt(database, { trackingNumber: selected.trackingNumber, submissionDataHash: selected.submissionDataHash });
   db.withDatabase(database, c => c.prepare('UPDATE shipments SET destination_postal_code=? WHERE tracking_number=?').run('H1A1A1', selected.trackingNumber));
@@ -383,6 +400,58 @@ async function testMigratedHistoryRestore() {
   }
 }
 
+async function testMixedHistoryRestore() {
+  const database = path.join(root, 'mixed-history.sqlite');
+  const dataDir = path.join(root, 'mixed-evidence'); fs.mkdirSync(dataDir);
+  profile.bindIdentity(database, identity, true);
+  const pin = '9900000000000022';
+  candidate(database, pin);
+  for (let i = 0; i < 2; i++) db.completeClaimAttempt(database, db.beginClaimAttempt(database, { trackingNumber: pin }), { status: 'failed' });
+  db.withDatabase(database, c => c.exec('ALTER TABLE claim_attempts DROP COLUMN submission_stage; PRAGMA user_version=9;'));
+  assert.equal((await db.initializeDatabase(database)).originalVersion, 9);
+  const latest = db.latestAttemptState(database, pin);
+  assert.equal(latest.status, 'unknown');
+  db.reconcileAttempt(database, latest.id, 'retry', 'Verified no synthetic submission exists.', '', { verified: true, noSubmissionConfirmed: true });
+  const third = db.beginClaimAttempt(database, { trackingNumber: pin });
+  db.markFinalActionPending(database, third);
+  const evidence = path.join(dataDir, 'claim-submitted-row-1-mixed.txt'); fs.writeFileSync(evidence, 'synthetic ticket');
+  db.completeClaimAttempt(database, third, { status: 'submitted', confirmationNumber: 'CP-777777', textPath: evidence });
+  const opts = { dbPath: database, dataDir, config: identity, appVersion: '0.4.8', password: passphrase, tempDirectory: root };
+  const source = path.join(root, 'mixed-history.cpcrbackup');
+  await encrypted.createEncryptedBackup({ ...opts, destination: source });
+  for (const type of ['identical', 'empty', 'absent']) {
+    const target = type === 'identical' ? database : path.join(root, `mixed-${type}.sqlite`);
+    const data = type === 'identical' ? dataDir : target + '-data'; fs.mkdirSync(data, { recursive: true });
+    if (type === 'empty') await db.initializeDatabase(target);
+    for (let i = 0; i < 2; i++) {
+      assert(encrypted.restoreEncryptedBackup({ ...opts, dbPath: target, dataDir: data, source }).ok);
+      const rows = db.withDatabase(target, c => c.prepare('SELECT * FROM claim_attempts ORDER BY id').all());
+      assert.deepEqual(rows.map(row => row.status), ['unknown', 'retry_approved', 'submitted']);
+      assert.equal(rows[0].submission_stage, 'legacy_unknown');
+      assert.equal(rows[1].reconciliation_note, 'Verified no synthetic submission exists.');
+      assert.equal(rows[2].confirmation_number, 'CP-777777');
+      assert.equal(db.canAutomaticallyAttempt(target, pin).allowed, false);
+      assert.equal(db.withDatabase(target, c => c.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE event_type='submission_reconciled'").get().n), 1);
+      assert(db.integrityCheck(target).ok);
+      assert.equal(fs.readFileSync(path.join(data, path.basename(evidence)), 'utf8'), 'synthetic ticket');
+    }
+  }
+  // A correctly encrypted but unverified bridge is not acceptable lineage.
+  db.withDatabase(database, c => c.prepare("UPDATE audit_events SET detail_json=json_set(detail_json, '$.verified', json('false')) WHERE event_type='submission_reconciled'").run());
+  const invalid = path.join(root, 'mixed-unverified.cpcrbackup');
+  await encrypted.createEncryptedBackup({ ...opts, destination: invalid });
+  for (const type of ['empty','absent']) {
+    const target = path.join(root, `invalid-mixed-${type}.sqlite`);
+    if (type === 'empty') await db.initializeDatabase(target);
+    assert.throws(() => encrypted.restoreEncryptedBackup({ ...opts, dbPath: target, dataDir: target + '-data', source: invalid }), /BACKUP_HISTORY_CONFLICT/);
+  }
+}
+
+function testBlockedSummary() {
+  assert.deepEqual(summarizeClaimResults([{ status: 'blocked' }]), { total: 1, succeeded: 0, dryRunReady: 0, alreadySubmitted: 0, rejected: 0, unknown: 0, failed: 0, blocked: 1 });
+  assert.deepEqual(summarizeClaimResults([{ status: 'blocked' }, { status: 'submitted' }]), { total: 2, succeeded: 1, dryRunReady: 0, alreadySubmitted: 0, rejected: 0, unknown: 0, failed: 0, blocked: 1 });
+}
+
 async function testSchemaUpgrade() {
   const database = path.join(root, 'schema9.sqlite');
   const pin = '9900000000000006';
@@ -403,12 +472,14 @@ async function testSchemaUpgrade() {
 (async () => {
   try {
     testOutcomes();
+    testBlockedSummary();
     await testSubmissionFaults();
     testReadiness();
     testCheckpoint();
     await testBackups();
     await testSchemaUpgrade();
     await testMigratedHistoryRestore();
+    await testMixedHistoryRestore();
     console.log('v0.4.8 regression tests passed: outcome interpretation, workflow fault boundaries, restart, readiness, checkpoint expiry, backup history, evidence and schema migration.');
   } finally {
     Date.now = realNow;

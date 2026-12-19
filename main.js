@@ -2851,17 +2851,17 @@ registerIpcHandler('submit:run', async (_event, rawOptions = {}) => {
       const counts = {
         total: Number(summary.total || 0),
         success: Number(summary.succeeded || summary.dryRunReady || 0),
-        warning: Number(summary.alreadySubmitted || 0) + Number(summary.rejected || 0) + Number(summary.unknown || 0),
+        warning: Number(summary.alreadySubmitted || 0) + Number(summary.rejected || 0) + Number(summary.unknown || 0) + Number(summary.blocked || 0),
         failure: Number(summary.failed || (submitResult.ok ? 0 : 1))
       };
-      const status = submitResult.ok ? (summary.unknown ? 'complete_with_warnings' : 'complete') : 'failed';
+      const status = submitResult.ok ? (summary.blocked && summary.blocked === summary.total ? 'blocked' : (summary.unknown || summary.blocked) ? 'complete_with_warnings' : 'complete') : 'failed';
       claimDb.finishRun(DB_PATH, submitRunId, status, counts, summary);
       if (!submitResult.ok) {
         emit('run', { status: 'failed', messageKey: 'event.submit.stageFailed', messageValues: { code: submitResult.code }, message: `Submit stage failed with code ${submitResult.code}.`, logPath });
         return;
       }
 
-      emit('run', { status, messageKey: summary.unknown ? 'event.submit.unknownInstruction' : 'event.submit.claimComplete', message: summary.unknown ? 'Outcome unknown. Verify before retrying.' : 'Claim submission complete.', logPath });
+      emit('run', { status, messageKey: summary.unknown ? 'event.submit.unknownInstruction' : summary.blocked ? 'event.submit.blockedInstruction' : 'event.submit.claimComplete', message: summary.unknown ? 'Outcome unknown. Verify before retrying.' : summary.blocked ? 'Refresh the queue and review the selected rows again.' : 'Claim submission complete.', logPath });
     } catch (error) {
       appendStep3ElectronDiagnostic('submission-run-error', { message: error.message, stack: error.stack });
       activeStep3DiagnosticsDir = '';

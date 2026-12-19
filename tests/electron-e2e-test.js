@@ -413,6 +413,23 @@ const { loadLocale } = require('../lib/i18n');
     assert.equal(uncertainty.failed, 1);
     assert.equal(uncertainty.items[1].kind, 'unknown');
     assert.equal(uncertainty.a, englishMessages['event.submit.unknownInstruction']);
+    for (const [locale, messages] of [['en-CA', englishMessages], ['fr-CA', frenchMessages]]) {
+      await window.evaluate(value => window.applyLocale(value), locale);
+      const blocked = await window.evaluate(() => {
+        const state = window.RendererContext.state;
+        const previous = { blocked: state.blocked, failed: state.failed, unknown: state.unknown };
+        const instruction = window.describeEvent('submit', { type: 'claim_revalidation_blocked', row: 3, trackingNumber: 'SYN-BLOCKED', reason: 'STEP3_FORM_CHANGED' });
+        const summary = window.describeEvent('submit', { type: 'submit_complete', total: 1, blocked: 1, succeeded: 0, unknown: 0, failed: 0 });
+        return { instruction, summary, blocked: state.blocked - previous.blocked, failed: state.failed - previous.failed,
+          unknown: state.unknown - previous.unknown, item: operations.needsReview[0].kind };
+      });
+      assert.equal(blocked.blocked, 1);
+      assert.equal(blocked.failed, 0);
+      assert.equal(blocked.unknown, 0);
+      assert.equal(blocked.item, 'blocked');
+      assert.equal(blocked.instruction, messages['event.submit.blockedInstruction']);
+      assert.match(blocked.summary, locale === 'en-CA' ? /Blocked .*: 1/ : /Bloquées .*: 1/);
+    }
 
   } finally {
     if (application) await application.close().catch(() => {});

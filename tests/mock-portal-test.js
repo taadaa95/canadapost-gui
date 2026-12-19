@@ -72,7 +72,8 @@ const watchdog = setTimeout(() => {
       for (const [i, [scenario, expected]] of [
         ['invalid-ticket', 'unknown'], ['not-created', 'unknown'], ['fr-enter-number', 'unknown'],
         ['fr-not-submitted', 'unknown'], ['duplicate-question', 'unknown'], ['hidden-confirmation', 'unknown'],
-        ['stale-confirmation', 'unknown'], ['success', 'submitted'], ['duplicate', 'already_submitted'],
+        ['stale-confirmation', 'unknown'], ['stale-case', 'unknown'], ['contradictory-en', 'unknown'],
+        ['contradictory-fr', 'unknown'], ['historical-failure', 'unknown'], ['unrelated-regions', 'unknown'], ['split-success', 'submitted'], ['success', 'submitted'], ['duplicate', 'already_submitted'],
         ['ineligible', 'rejected'], ['rejection', 'rejected'], ['delayed-submit', 'submitted']
       ].entries()) {
         const file = path.join(temp, 'app.sqlite');
@@ -89,6 +90,16 @@ const watchdog = setTimeout(() => {
         assert.equal(result.status, expected, scenario);
         assert.equal(db.latestAttemptState(file, pin).status, expected, scenario);
         assert.equal(db.canAutomaticallyAttempt(file, pin).allowed, false, scenario);
+        const stored = db.latestAttemptState(file, pin);
+        const feedback = [];
+        worker.emitPersistedClaimResult(stored, { row: i + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
+        assert.equal(feedback[0].status, expected, scenario);
+        if (scenario === 'split-success') assert.equal(stored.confirmation_number, 'Cp-1234567');
+        if (expected === 'unknown') {
+          assert.equal(feedback[0].type, 'claim_error');
+          assert.equal(stored.confirmation_number, '');
+          assert.equal(db.listClaimHistory(file).find(item => item.trackingNumber === pin).needsAttention, true);
+        }
       }
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
     const timeoutResponse = await page.goto(`${origin}/login?scenario=timeout`, { timeout: 100 }).catch(() => null);

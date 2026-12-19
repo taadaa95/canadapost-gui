@@ -43,7 +43,7 @@ async function main() {
   assert.strictEqual(rejected.businessOutcome, true);
   assert.match(rejected.reason, /not eligible/i);
   assert.deepStrictEqual(summarizeClaimResults([submitted, duplicate, rejected]), {
-    total: 3, succeeded: 1, dryRunReady: 0, alreadySubmitted: 1, rejected: 1, unknown: 0, failed: 0
+    total: 3, succeeded: 1, dryRunReady: 0, alreadySubmitted: 1, rejected: 1, unknown: 0, failed: 0, blocked: 0
   }, 'Canada Post rejection must not be counted as an application/submission failure');
 
   const stopped = classifyAutomationFailure(Object.assign(new Error('Stopped'), { code: 'STOP_REQUESTED' }));

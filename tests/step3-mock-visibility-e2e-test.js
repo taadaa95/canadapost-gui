@@ -83,7 +83,7 @@ const watchdog = setTimeout(() => {
   process.exit(1);
 }, TEST_TIMEOUT_MS);
 
-(async () => {
+async function runScenario(mixed) {
   const root = path.resolve(__dirname, '..');
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-step3-visible-submit-'));
   const dataDir = path.join(userData, 'data');
@@ -121,9 +121,16 @@ const watchdog = setTimeout(() => {
     classificationTimestamp: '2026-07-20T12:00:00.000Z'
   });
   const classificationRecord = claimDb.recordClassification(dbPath, trackingNumber, classification, classificationInput, { runId: trackingRunId });
-  claimDb.finishRun(dbPath, trackingRunId, 'complete', { total: 1, success: 1 }, { synthetic: true });
+  const blockedPin = mixed ? '9900000000000002' : trackingNumber;
+  if (mixed) {
+    const input = { ...classificationInput, trackingNumber: blockedPin };
+    const result = classifyEligibility(input, { asOf: '2026-07-20', classificationTimestamp: '2026-07-20T12:00:00.000Z' });
+    claimDb.recordClassification(dbPath, blockedPin, result, input, { runId: trackingRunId });
+  }
+  claimDb.finishRun(dbPath, trackingRunId, 'complete', { total: mixed ? 2 : 1, success: mixed ? 2 : 1 }, { synthetic: true });
   const preview = require('../lib/step3-queue-service').previewCandidates(dbPath);
-  assert.equal(preview.items[0].recordId, classificationRecord.id);
+  assert(preview.items.some(item => item.recordId === classificationRecord.id));
+  assert.equal(preview.items.length, mixed ? 2 : 1);
   const selectedClassificationRecords = preview.items.map(({ recordId, evidenceHash, submissionDataHash }) => ({ recordId, evidenceHash, submissionDataHash }));
 
   const portal = createMockPortal({ defaultScenario: 'text-verification' });
@@ -272,6 +279,9 @@ const watchdog = setTimeout(() => {
     assert.match(mockPage.text, /Verification code required/);
     assert.strictEqual(mockPage.buttonVisible, true, 'mock verification page was loaded but not visibly laid out');
 
+    // The reviewed snapshot and worker already exist. Change only the
+    // authoritative DB form while the worker is waiting on local verification.
+    claimDb.withDatabase(dbPath, connection => connection.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run('UNREVIEWED', blockedPin));
     phase('completing synthetic verification');
     await withTimeout(application.evaluate(async ({ webContents }, expectedOrigin) => {
       const target = webContents.getAllWebContents().find(contents => contents.getURL().startsWith(expectedOrigin));
@@ -281,30 +291,53 @@ const watchdog = setTimeout(() => {
 
     phase('waiting for synthetic submission completion');
     await window.waitForFunction(() => window.__step3Events.some(event => event?.type === 'submit_complete'), null, { timeout: 90000 });
-    await window.waitForFunction(() => window.__step3Runs.some(run => run?.status === 'complete'), null, { timeout: 30000 });
+    const expectedStatus = mixed ? 'complete_with_warnings' : 'blocked';
+    await window.waitForFunction(status => window.__step3Runs.some(run => run?.status === status && run?.messageKey === 'event.submit.blockedInstruction'), expectedStatus, { timeout: 30000 });
+    /* global operations */
     const result = await window.evaluate(() => ({
       complete: window.__step3Events.find(event => event?.type === 'submit_complete'),
       claim: window.__step3Events.find(event => event?.type === 'claim_submitted'),
       errors: window.__step3Events.filter(event => event?.type === 'error' || event?.type === 'claim_error'),
-      runs: window.__step3Runs
+      runs: window.__step3Runs,
+      blocked: window.__step3Events.find(event => event?.type === 'claim_revalidation_blocked'),
+      counts: document.getElementById('step3OutcomeCounts').textContent,
+      needsReview: operations.needsReview.map(item => ({ tracking: item.tracking, kind: item.kind, issue: item.issue }))
     }));
-    assert.strictEqual(result.complete.total, 1, JSON.stringify(result));
-    assert.strictEqual(result.complete.succeeded, 1);
+    assert.strictEqual(result.complete.total, mixed ? 2 : 1, JSON.stringify(result));
+    assert.strictEqual(result.complete.succeeded, mixed ? 1 : 0);
+    assert.strictEqual(result.complete.blocked, 1);
+    assert.strictEqual(result.complete.unknown, 0);
+    assert.equal(result.blocked.trackingNumber, blockedPin);
+    assert.equal(result.blocked.reason, 'STEP3_FORM_CHANGED');
+    assert.match(result.counts, /Blocked: 1/);
+    assert(result.needsReview.some(item => item.tracking === blockedPin && item.kind === 'blocked' && /Refresh the queue/i.test(item.issue)));
+    const persisted = claimDb.latestRunByType(dbPath, 'submission');
+    assert.equal(persisted.status, expectedStatus);
+    assert.equal(persisted.total_items, mixed ? 2 : 1);
+    assert.equal(persisted.success_count, mixed ? 1 : 0);
+    assert.equal(persisted.warning_count, 1);
+    assert.equal(persisted.failure_count, 0);
+    const saved = JSON.parse(fs.readFileSync(result.complete.summaryPath, 'utf8'));
+    assert.equal(saved.length, mixed ? 2 : 1);
+    assert(saved.some(item => item.status === 'blocked' && item.trackingNumber === blockedPin && item.errorCode === 'STEP3_FORM_CHANGED'));
+    assert.equal(claimDb.latestAttemptState(dbPath, blockedPin), null);
     assert.strictEqual(result.complete.failed, 0);
-    assert.ok(result.claim, 'mock claim was not submitted');
+    assert.equal(Boolean(result.claim), mixed, 'unexpected mock submission');
     assert.strictEqual(result.errors.length, 0, JSON.stringify(result.errors));
 
     const stats = portal.stats();
-    assert(stats.claimStages.receiver >= 1);
-    assert(stats.claimStages.reference >= 1);
-    assert(stats.claimStages.sender >= 1);
-    assert(Number(stats.claimStages.review || 0) >= 1, 'mock review stage was not reached');
-    assert(stats.finalReviewVisits >= 1, 'mock final review was not reached');
-    assert.strictEqual(stats.submittedClaims, 1, 'mock claim was not submitted');
+    if (mixed) {
+      assert(stats.claimStages.receiver >= 1);
+      assert(stats.claimStages.reference >= 1);
+      assert(stats.claimStages.sender >= 1);
+      assert(Number(stats.claimStages.review || 0) >= 1, 'mock review stage was not reached');
+      assert(stats.finalReviewVisits >= 1, 'mock final review was not reached');
+    } else assert.equal(Number(stats.claimStages.receiver || 0), 0);
+    assert.strictEqual(stats.submittedClaims, mixed ? 1 : 0, 'blocked claim must not be submitted');
 
     phase('validating history and diagnostics');
     const history = claimDb.listClaimHistory(dbPath, { status: 'submitted' });
-    assert.strictEqual(history.length, 1);
+    assert.strictEqual(history.length, mixed ? 1 : 0);
     const diagnosticRoot = path.join(userData, 'logs', 'step3-runs');
     const latest = fs.readdirSync(diagnosticRoot).sort().at(-1);
     const runDirectory = path.join(diagnosticRoot, latest);
@@ -348,7 +381,9 @@ const watchdog = setTimeout(() => {
     });
     await removeDirectoryWithRetries(userData);
   }
-})().then(() => {
+}
+
+(async () => { await runScenario(true); await runScenario(false); })().then(() => {
   clearTimeout(watchdog);
 }).catch(error => {
   clearTimeout(watchdog);

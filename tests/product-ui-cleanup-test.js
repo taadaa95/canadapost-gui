@@ -247,7 +247,7 @@ function testResultNotifications() {
   assert.strictEqual(pill.textContent, '');
 
   const eventFlow = functionSource(renderer, 'describeEvent', 'historyDate');
-  const resultEventTypes = ['captcha_detected', 'claim_submitted', 'claim_already_submitted', 'claim_rejected', 'claim_error'];
+  const resultEventTypes = ['captcha_detected', 'claim_submitted', 'claim_already_submitted', 'claim_rejected', 'claim_revalidation_blocked', 'claim_error'];
   for (let index = 0; index < resultEventTypes.length; index += 1) {
     const type = resultEventTypes[index];
     const start = eventFlow.indexOf(`type === '${type}'`);

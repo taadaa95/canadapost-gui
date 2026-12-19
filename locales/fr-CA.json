@@ -541,7 +541,7 @@
   "event.submit.captchaAction": "CAPTCHA détecté. Résolvez-le manuellement dans le navigateur visible. L’application est en pause et reprendra lorsqu’il sera effacé.",
   "event.submit.submittedAction": "Soumission réussie : {tracking}",
   "event.submit.submitted": "Soumise : {tracking}",
-  "event.submit.complete": "Soumission terminée. Approuvées ou réussies : {succeeded}. Déjà soumises : {already}. Refusées ou non admissibles : {rejected}. Résultats inconnus (à vérifier avant toute nouvelle tentative) : {unknown}. Erreurs de soumission : {failed}.",
+  "event.submit.complete": "Soumission terminée. Approuvées ou réussies : {succeeded}. Déjà soumises : {already}. Refusées ou non admissibles : {rejected}. Résultats inconnus (à vérifier avant toute nouvelle tentative) : {unknown}. Bloquées (actualiser et réviser) : {blocked}. Erreurs de soumission : {failed}.",
   "event.browser.downloadBlocked": "Un téléchargement inattendu provenant du navigateur intégré a été bloqué.",
   "event.browser.navigationBlocked": "Une navigation du navigateur intégré vers un site autre que Postes Canada a été bloquée.",
   "event.browser.unresponsive": "Le navigateur intégré de Postes Canada ne répond plus.",
@@ -1272,5 +1272,6 @@
   "step3.error.formChanged": "Les données du formulaire ont changé ou n’ont pas été vérifiées. Actualisez la file et vérifiez de nouveau les lignes sélectionnées.",
   "step2.discardButton": "Abandonner le suivi incomplet",
   "event.submit.unknownInstruction": "Résultat inconnu. Vérifiez le résultat de Postes Canada dans l’historique avant toute nouvelle tentative.",
-  "event.submit.outcomeCounts": "Soumises : {submitted} · Existantes : {duplicate} · Refusées : {rejected} · Inconnues : {unknown} · Échecs : {failed}"
+  "event.submit.blockedInstruction": "Demande bloquée avant la soumission. Actualisez la file et vérifiez de nouveau les lignes sélectionnées.",
+  "event.submit.outcomeCounts": "Soumises : {submitted} · Existantes : {duplicate} · Refusées : {rejected} · Inconnues : {unknown} · Bloquées : {blocked} · Échecs : {failed}"
 }

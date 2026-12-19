@@ -12,7 +12,7 @@ const { Step3Diagnostics, sanitizeUrl } = require('../lib/step3/diagnostics');
 const { isAllowedCanadaPostUrl, portalUrl } = require('../lib/origin-policy');
 const { faultPoint } = require('../lib/fault-injection');
 const { assertBuiltInBrowserMode, waitForExactPageTarget } = require('../lib/step3/browser-handshake');
-const { confirmationNumbers, extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
+const { normalizeTicketId, confirmationNumbers, extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
 const { isFinalSubmissionLabel } = require('../lib/step3/form');
 const { automationError } = require('../lib/step3/safety');
 const lifecycle = require('../lib/step3/submission-lifecycle');
@@ -1922,18 +1922,28 @@ async function collectOutcomeText(page) {
       }
       const walker = document.createTreeWalker(document.body, document.defaultView.NodeFilter.SHOW_TEXT);
       const parts = [];
+      let lastRegion = null;
+      let lastBlock = null;
       while (walker.nextNode()) {
         const node = walker.currentNode;
         if (!node.textContent.trim() || !isVisible(node.parentElement)) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
-        if ([...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) parts.push(node.textContent);
+        if ([...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) {
+          const explicitRegion = node.parentElement.closest('[role="status"], [role="alert"], [role="dialog"]');
+          const region = explicitRegion || node.parentElement.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
+          const block = node.parentElement.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
+          if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
+          parts.push(node.textContent.replace(/\s+/g, ' ').trim());
+          lastRegion = region;
+          lastBlock = block;
+        }
       }
-      return parts.join(' ');
+      return parts.join('');
     }).catch(() => '');
     if (text) chunks.push(text);
   }
-  return oneLine(chunks.join(' '));
+  return chunks.join('\n\n');
 }
 
 async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumber, dataDir, baselineText = '') {
@@ -1961,11 +1971,11 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
     // Identical visible text or a previously visible outcome is not proof that
     // this final action created a new ticket.
     const candidate = classifyClaimOutcome(lastText);
-    const staleIdentifier = candidate?.confirmationNumber && confirmationNumbers(baselineText, { includeContext: false }).includes(candidate.confirmationNumber);
+    const staleIdentifier = candidate?.confirmationNumber && confirmationNumbers(baselineText, { includeContext: false }).some(value => normalizeTicketId(value) === normalizeTicketId(candidate.confirmationNumber));
     const baseline = classifyClaimOutcome(baselineText);
     const outcome = lastText !== baselineText && candidate && !staleIdentifier && !(baseline &&
       candidate.status === baseline.status &&
-      candidate.confirmationNumber === baseline.confirmationNumber) ? candidate : null;
+      normalizeTicketId(candidate.confirmationNumber) === normalizeTicketId(baseline.confirmationNumber)) ? candidate : null;
     if (outcome && outcome.errorCode !== 'CONFIRMATION_NUMBER_MISSING') {
       diag(outcome.status === 'submitted' ? 'info' : 'warn', 'outcome', 'classified', {
         status: outcome.status,
@@ -2358,8 +2368,8 @@ async function main() {
 
   if (claimsToRun.length === 0) {
     diagnostics?.state('complete-no-claims');
-    emit('submit_complete', { total: 0, succeeded: 0, dryRunReady: 0, alreadySubmitted: 0, failed: 0 });
-    await finalizeDiagnostics({ outcome: 'complete-no-claims', counts: { total: 0, succeeded: 0, dryRunReady: 0, alreadySubmitted: 0, failed: 0 } });
+    emit('submit_complete', summarizeClaimResults());
+    await finalizeDiagnostics({ outcome: 'complete-no-claims', counts: summarizeClaimResults() });
     return;
   }
 
@@ -2405,18 +2415,13 @@ async function main() {
       }
 
       const claim = claimsToRun[i];
-      const readiness = submissionReadiness(claim);
-      const snapshotItem = queueSnapshot.items.find(item => item.trackingNumber === String(claim['Tracking PIN'] || '').trim().toUpperCase());
-      if (!readiness.ready || snapshotItem?.submissionDataHash !== readiness.formHash) {
-        emit('claim_revalidation_blocked', { row: claim._csvRowNumber, trackingNumber: claim['Tracking PIN'], reason: readiness.code || 'SUBMISSION_DATA_CHANGED' });
-        continue;
-      }
       const trackingNumber = required(claim, 'Tracking PIN');
-      try { claimDb.verifyReviewedFormData(dbPath, trackingNumber, snapshotItem.submissionDataHash); }
-      catch (error) {
-        emit('claim_revalidation_blocked', { row: claim._csvRowNumber, trackingNumber, reason: error.code });
+      const reviewed = revalidateReviewedClaim(dbPath, claim, queueSnapshot);
+      if (!reviewed.allowed) {
+        recordBlockedClaim(results, claim, reviewed.reason);
         continue;
       }
+      const snapshotItem = reviewed.snapshotItem;
       const policyClaim = claimQueue.claimInputFromRow(claim, policySettings());
       const revalidation = revalidateQueueItem({
         snapshot: queueSnapshot,
@@ -2436,9 +2441,11 @@ async function main() {
         result: revalidation
       });
       if (!revalidation.allowed) {
-        emit('claim_revalidation_blocked', { row: claim._csvRowNumber, trackingNumber, reason: revalidation.reason, classification: currentClassification?.classification || '' });
+        recordBlockedClaim(results, claim, revalidation.reason, currentClassification?.classification || '');
         diagnostics?.record('warn', 'policy', 'claim-revalidation-blocked', { reason: revalidation.reason, classification: currentClassification?.classification || '' }, { critical: true });
-        break;
+        // A policy or snapshot-wide change will fail revalidation for every
+        // subsequent row too; each must be accounted for, without dispatch.
+        continue;
       }
       diagnostics?.setClaim({
         index: i + 1,
@@ -2450,22 +2457,32 @@ async function main() {
       });
       diagnostics?.state('claim-starting', { claimIndex: i + 1, totalClaims: claimsToRun.length });
       activeTrackingNumber = trackingNumber;
-      activeAttemptId = claimDb.beginClaimAttempt(dbPath, {
-        runId,
-        dryRun,
-        maxAttempts: Math.max(1, Number.parseInt(process.env.MAX_CLAIM_ATTEMPTS || '3', 10) || 3),
-        trackingNumber,
-        submissionDataHash: snapshotItem.submissionDataHash,
-        referenceNumber: claim['Reference #'],
-        serviceCode: claim['Service Code'],
-        destinationPostalCode: claim['Destination Postal Code'],
-        expectedDate: claim['Expected Delivery Date'],
-        firstAttemptDate: claim['First Attempt Date'],
-        deliveryDate: claim['Actual Delivery Date'],
-        classification: 'LATE_CANDIDATE',
-        eligibilityReason: claim['Eligibility Reason'] || claim.Reason || 'Tracking shows the first delivery attempt occurred after the expected-delivery date.',
-        message: dryRun ? 'Dry-run attempt started.' : 'Claim attempt started.'
-      });
+      try {
+        activeAttemptId = claimDb.beginClaimAttempt(dbPath, {
+          runId,
+          dryRun,
+          maxAttempts: Math.max(1, Number.parseInt(process.env.MAX_CLAIM_ATTEMPTS || '3', 10) || 3),
+          trackingNumber,
+          submissionDataHash: snapshotItem.submissionDataHash,
+          referenceNumber: claim['Reference #'],
+          serviceCode: claim['Service Code'],
+          destinationPostalCode: claim['Destination Postal Code'],
+          expectedDate: claim['Expected Delivery Date'],
+          firstAttemptDate: claim['First Attempt Date'],
+          deliveryDate: claim['Actual Delivery Date'],
+          classification: 'LATE_CANDIDATE',
+          eligibilityReason: claim['Eligibility Reason'] || claim.Reason || 'Tracking shows the first delivery attempt occurred after the expected-delivery date.',
+          message: dryRun ? 'Dry-run attempt started.' : 'Claim attempt started.'
+        });
+      } catch (error) {
+        // The transactional attempt creation checks the same binding again.
+        // A concurrent edit in this narrower window is also a pre-dispatch block.
+        if (error.code !== 'STEP3_FORM_CHANGED') throw error;
+        recordBlockedClaim(results, claim, error.code);
+        diagnostics?.clearClaim({ status: 'blocked', errorCode: error.code });
+        activeTrackingNumber = '';
+        continue;
+      }
 
       diagnostics?.record('info', 'database', 'claim-attempt-created', { attemptId: activeAttemptId, dryRun });
       const processOptions = {
@@ -2569,32 +2586,46 @@ async function main() {
   writeJsonAtomic(summaryPath, results);
   writeJsonAtomic(archivedSummaryPath, results);
 
-  const { succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed } = summarizeClaimResults(results);
-  diagnostics?.state((failed > 0 || unknown > 0) ? 'complete-with-errors' : 'complete', {
-    total: results.length,
-    succeeded,
-    dryRunReady,
-    alreadySubmitted,
-    rejected,
-    unknown,
-    failed
-  });
-  emit('submit_complete', { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed, summaryPath, dryRun });
-  await finalizeDiagnostics({
-    outcome: (failed > 0 || unknown > 0) ? 'complete-with-errors' : 'complete',
-    counts: { total: results.length, succeeded, dryRunReady, alreadySubmitted, rejected, unknown, failed },
-    claimSummaryPath: summaryPath
-  });
+  const counts = summarizeClaimResults(results);
+  const completion = counts.failed || counts.unknown ? 'complete-with-errors' : counts.blocked ? 'complete-with-warnings' : 'complete';
+  diagnostics?.state(completion, counts);
+  emit('submit_complete', { ...counts, summaryPath, dryRun });
+  await finalizeDiagnostics({ outcome: completion, counts, claimSummaryPath: summaryPath });
 
   // Approved, duplicate, rejected and dry-run-ready are ordinary business
   // outcomes. Only submission/automation errors make the worker fail.
-  if (failed > 0 || runFatal) process.exitCode = 1;
+  if (counts.failed > 0 || runFatal) process.exitCode = 1;
 }
 
-function emitPersistedClaimResult(stored, result, trackingNumber) {
+// Run this before creating an attempt. Only an expected form-binding
+// mismatch is a review block; actual database failures must fail the run.
+function revalidateReviewedClaim(dbPath, claim, queueSnapshot) {
+  const readiness = submissionReadiness(claim);
+  const trackingNumber = required(claim, 'Tracking PIN');
+  const snapshotItem = queueSnapshot.items.find(item => item.trackingNumber === trackingNumber.trim().toUpperCase());
+  if (!readiness.ready || snapshotItem?.submissionDataHash !== readiness.formHash) {
+    return { allowed: false, reason: readiness.code || 'SUBMISSION_DATA_CHANGED' };
+  }
+  try { claimDb.verifyReviewedFormData(dbPath, trackingNumber, snapshotItem.submissionDataHash); }
+  catch (error) {
+    if (error.code !== 'STEP3_FORM_CHANGED') throw error;
+    return { allowed: false, reason: error.code };
+  }
+  return { allowed: true, snapshotItem };
+}
+
+function recordBlockedClaim(results, claim, reason, classification = '', send = emit) {
+  const item = { row: claim._csvRowNumber, trackingNumber: claim['Tracking PIN'], status: 'blocked',
+    ok: false, reason, errorCode: reason, classification };
+  results.push(item);
+  send('claim_revalidation_blocked', item);
+  return item;
+}
+
+function emitPersistedClaimResult(stored, result, trackingNumber, send = emit) {
   const type = { submitted: 'claim_submitted', already_submitted: 'claim_already_submitted', rejected: 'claim_rejected' }[stored.status] || 'claim_error';
   // Evidence and logging must never change the recorded business outcome.
-  emit(type, { row: result.row, trackingNumber, status: stored.status, message: stored.message,
+  send(type, { row: result.row, trackingNumber, status: stored.status, message: stored.message,
     reason: result.reason || '', errorCode: stored.error_code,
     screenshotPath: stored.screenshot_path, textPath: stored.text_path });
 }
@@ -2633,6 +2664,9 @@ module.exports = {
   isCanadaPostUrl,
   classifyClaimOutcome,
   summarizeClaimResults,
+  revalidateReviewedClaim,
+  recordBlockedClaim,
+  emitPersistedClaimResult,
   classifyAutomationFailure,
   extractConfirmationNumber,
   isFinalSubmissionLabel,
