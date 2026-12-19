@@ -155,6 +155,14 @@ function createHarness(overrides = {}) {
 
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
+// Wait for the stable classifier state rather than assuming a timer callback
+// scheduled after the first async classification runs before a 25 ms sleep.
+async function waitForOffFlow(controller) {
+  const deadline = Date.now() + 1000;
+  while (controller.snapshot().pageState !== 'OFF_FLOW_PAGE' && Date.now() < deadline) await tick(5);
+  assert.strictEqual(controller.snapshot().pageState, 'OFF_FLOW_PAGE');
+}
+
 (async () => {
   const startCount = created.length;
   const harness = createHarness();
@@ -405,7 +413,7 @@ const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
   const missView = created.at(-1);
   missView.webContents.highlightResult = { found: false, pageState: 'UNRECOGNIZED', targetKey: '', candidates: [] };
   missView.webContents.emit('did-finish-load');
-  await tick(25);
+  await waitForOffFlow(classifierMiss.controller);
   assert.strictEqual(classifierMiss.controller.snapshot().browserState, 'ready');
   assert.strictEqual(classifierMiss.controller.snapshot().pageState, 'OFF_FLOW_PAGE');
   assert.strictEqual(classifierMiss.controller.snapshot().guideState, 'recognized');
@@ -552,7 +560,7 @@ const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
   backView.webContents.emit('will-redirect', { preventDefault() {} }, unrelatedUrl, false, true);
   assert.notStrictEqual(backHarness.controller.snapshot().pageState, 'OFF_FLOW_PAGE', 'a redirect never becomes off-flow before stable classification');
   backView.webContents.emit('did-finish-load');
-  await tick(25);
+  await waitForOffFlow(backHarness.controller);
   assert.strictEqual(backHarness.controller.snapshot().pageState, 'OFF_FLOW_PAGE');
   assert.strictEqual(backHarness.controller.snapshot().canGoBack, true);
   backView.webContents.highlightResult = { found: true, overlayInstalled: true, targetResolved: true, pageState: 'BUSINESS_MENU_REQUIRED', visibleStepId: 'business', targetKey: 'current-business-control', targetSurface: 'browser', targetRole: 'currentBusinessControl', targetElementRole: 'link', targetElementTag: 'a', candidates: [] };

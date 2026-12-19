@@ -78,6 +78,19 @@ async function removeDirectoryWithRetries(directory, attempts = 12) {
   return false;
 }
 
+async function waitForProbe(application, collection, type, timeoutMs, messageKey = '') {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const match = await application.evaluate((_electron, args) =>
+      globalThis.__step3Probe[args.collection].find(item =>
+        (item.type || item.status) === args.type && (!args.messageKey || item.messageKey === args.messageKey)) || null,
+    { collection, type, messageKey });
+    if (match) return match;
+    await delay(100);
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for ${collection}: ${type}`);
+}
+
 const watchdog = setTimeout(() => {
   process.stderr.write(`[step3-e2e] global watchdog expired during ${currentPhase}.\n`);
   process.exit(1);
@@ -159,15 +172,19 @@ async function runScenario(mixed) {
       'Renderer DOM content loaded',
       30000
     );
-    phase('installing renderer event probes');
-    await withTimeout(window.evaluate(() => {
-      window.__step3Events = [];
-      window.__step3Runs = [];
-      window.cpApp.onEvent(payload => {
-        if (payload?.stage === 'submit') window.__step3Events.push(payload.event);
-      });
-      window.cpApp.onRun(payload => window.__step3Runs.push(payload));
-    }), 'Renderer event probe installation', 15000);
+    phase('installing non-interfering main-process event probes');
+    await withTimeout(application.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      const send = contents.send.bind(contents);
+      globalThis.__step3Probe = { events: [], runs: [] };
+      // Preload subscriptions intentionally have a single owner. Observe the
+      // actual messages before forwarding them to the unmodified renderer.
+      contents.send = (channel, payload, ...rest) => {
+        if (channel === 'event' && payload?.stage === 'submit') globalThis.__step3Probe.events.push(payload.event);
+        if (channel === 'run') globalThis.__step3Probe.runs.push(payload);
+        return send(channel, payload, ...rest);
+      };
+    }), 'Main-process event probe installation', 15000);
 
     phase('validating hidden browser rejection');
     const hiddenStart = await withTimeout(window.evaluate(selection => window.cpApp.runSubmit({
@@ -212,13 +229,9 @@ async function runScenario(mixed) {
 
     phase('waiting for manual verification event');
     try {
-      await window.waitForFunction(() => window.__step3Events.some(event => event?.type === 'manual_verification_required'), null, { timeout: 60000 });
+      await waitForProbe(application, 'events', 'manual_verification_required', 60000);
     } catch (_error) {
-      const debug = await window.evaluate(async () => ({
-        events: window.__step3Events,
-        runs: window.__step3Runs,
-        target: await window.cpApp.builtinBrowserTargetState()
-      }));
+      const debug = { ...await application.evaluate(() => globalThis.__step3Probe), target: await window.evaluate(() => window.cpApp.builtinBrowserTargetState()) };
       const embedded = await application.evaluate(({ webContents }) => webContents.getAllWebContents()
         .filter(contents => contents.getType() !== 'window')
         .map(contents => ({ type: contents.getType(), url: contents.getURL(), title: contents.getTitle() })));
@@ -290,19 +303,28 @@ async function runScenario(mixed) {
     }, origin), 'Synthetic verification completion', 30000);
 
     phase('waiting for synthetic submission completion');
-    await window.waitForFunction(() => window.__step3Events.some(event => event?.type === 'submit_complete'), null, { timeout: 90000 });
+    await waitForProbe(application, 'events', 'submit_complete', 90000);
     const expectedStatus = mixed ? 'complete_with_warnings' : 'blocked';
-    await window.waitForFunction(status => window.__step3Runs.some(run => run?.status === status && run?.messageKey === 'event.submit.blockedInstruction'), expectedStatus, { timeout: 30000 });
+    await waitForProbe(application, 'runs', expectedStatus, 30000, 'event.submit.blockedInstruction');
+    await window.waitForFunction(status => /Blocked: 1/.test(document.getElementById('step3OutcomeCounts').textContent) &&
+      document.getElementById('step3RunStatus').textContent === status &&
+      /Blocked \(refresh and review\): 1/.test(document.getElementById('step3CurrentAction').textContent), mixed ? 'Warnings' : 'Blocked', { timeout: 15000 });
+    const probe = await application.evaluate(() => globalThis.__step3Probe);
     /* global operations */
-    const result = await window.evaluate(() => ({
-      complete: window.__step3Events.find(event => event?.type === 'submit_complete'),
-      claim: window.__step3Events.find(event => event?.type === 'claim_submitted'),
-      errors: window.__step3Events.filter(event => event?.type === 'error' || event?.type === 'claim_error'),
-      runs: window.__step3Runs,
-      blocked: window.__step3Events.find(event => event?.type === 'claim_revalidation_blocked'),
+    const ui = await window.evaluate(() => ({
       counts: document.getElementById('step3OutcomeCounts').textContent,
+      runStatus: document.getElementById('step3RunStatus').textContent,
+      runAction: document.getElementById('step3CurrentAction').textContent,
       needsReview: operations.needsReview.map(item => ({ tracking: item.tracking, kind: item.kind, issue: item.issue }))
     }));
+    const result = {
+      ...ui,
+      complete: probe.events.find(event => event?.type === 'submit_complete'),
+      claim: probe.events.find(event => event?.type === 'claim_submitted'),
+      errors: probe.events.filter(event => event?.type === 'error' || event?.type === 'claim_error'),
+      runs: probe.runs,
+      blocked: probe.events.find(event => event?.type === 'claim_revalidation_blocked')
+    };
     assert.strictEqual(result.complete.total, mixed ? 2 : 1, JSON.stringify(result));
     assert.strictEqual(result.complete.succeeded, mixed ? 1 : 0);
     assert.strictEqual(result.complete.blocked, 1);
@@ -310,6 +332,8 @@ async function runScenario(mixed) {
     assert.equal(result.blocked.trackingNumber, blockedPin);
     assert.equal(result.blocked.reason, 'STEP3_FORM_CHANGED');
     assert.match(result.counts, /Blocked: 1/);
+    assert.match(result.runStatus, mixed ? /Warnings/ : /Blocked/);
+    assert.match(result.runAction, /Blocked \(refresh and review\): 1/);
     assert(result.needsReview.some(item => item.tracking === blockedPin && item.kind === 'blocked' && /Refresh the queue/i.test(item.issue)));
     const persisted = claimDb.latestRunByType(dbPath, 'submission');
     assert.equal(persisted.status, expectedStatus);

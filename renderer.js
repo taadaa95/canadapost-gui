@@ -1826,8 +1826,10 @@ function describeEvent(stage, event) {
       operations.finishedAt = Date.now();
       updateCurrentItem({ step: 'Submission complete', result: 'Done', kind: '' });
       setStatus(event.blocked && event.blocked === event.total ? 'Blocked' : event.unknown || event.blocked ? 'Warnings' : 'Complete', event.unknown || event.blocked ? 'warn' : 'good', 'step3');
-      const summary = trf('event.submit.complete', { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, blocked: event.blocked || 0, failed: event.failed }, 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Blocked (refresh and review): {blocked}, Submission errors: {failed}.');
-      setAction(summary, 'step3');
+      const values = { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, blocked: event.blocked || 0, failed: event.failed };
+      const fallback = 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Blocked (refresh and review): {blocked}, Submission errors: {failed}.';
+      const summary = trf('event.submit.complete', values, fallback);
+      setActionLocalized('event.submit.complete', values, fallback, 'step3');
       stopOperationsTimer();
       refreshHistory().catch(() => {});
       return summary;
