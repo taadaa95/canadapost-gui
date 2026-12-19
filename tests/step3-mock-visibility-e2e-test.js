@@ -315,6 +315,7 @@ async function runScenario(mixed) {
       counts: document.getElementById('step3OutcomeCounts').textContent,
       runStatus: document.getElementById('step3RunStatus').textContent,
       runAction: document.getElementById('step3CurrentAction').textContent,
+      logHeight: document.getElementById('step3Log').clientHeight,
       needsReview: operations.needsReview.map(item => ({ tracking: item.tracking, kind: item.kind, issue: item.issue }))
     }));
     const result = {
@@ -334,6 +335,7 @@ async function runScenario(mixed) {
     assert.match(result.counts, /Blocked: 1/);
     assert.match(result.runStatus, mixed ? /Warnings/ : /Blocked/);
     assert.match(result.runAction, /Blocked \(refresh and review\): 1/);
+    assert(result.logHeight > 0, 'warning summary must leave the bounded live log visible');
     assert(result.needsReview.some(item => item.tracking === blockedPin && item.kind === 'blocked' && /Refresh the queue/i.test(item.issue)));
     const persisted = claimDb.latestRunByType(dbPath, 'submission');
     assert.equal(persisted.status, expectedStatus);
