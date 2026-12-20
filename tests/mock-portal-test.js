@@ -88,10 +88,14 @@ const watchdog = setTimeout(() => {
         await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
         const baseline = await worker.collectOutcomeText(page);
         const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+        let capturedOutcome;
         const result = await lifecycle.runFinalSubmission({
           click: mark => worker.clickCreateTicket(page, mark),
           markPending: () => db.markFinalActionPending(file, id),
-          capture: dispatch => worker.waitForClaimOutcome(page, 3500, pin, i+1, temp, { ...dispatch.actionBaseline, priorText: baseline }, dispatch.actionFrame),
+          capture: async dispatch => {
+            capturedOutcome = await worker.waitForClaimOutcome(page, 3500, pin, i+1, temp, { ...dispatch.actionBaseline, priorText: baseline }, dispatch.actionFrame);
+            return capturedOutcome;
+          },
           persist: outcome => db.completeClaimAttempt(file, id, outcome)
         });
         assert.equal(result.status, expected, scenario);
@@ -106,7 +110,8 @@ const watchdog = setTimeout(() => {
         if (scenario === 'split-success') assert.equal(stored.confirmation_number, 'Cp-1234567');
         if (expected === 'unknown') {
           if (scenario.startsWith('history-') && !scenario.startsWith('history-current-')) {
-            assert.equal(result.errorCode, 'UNKNOWN_RESULT', scenario + ' must wait for a current result, not terminate on history');
+            assert.equal(capturedOutcome.errorCode, 'UNKNOWN_RESULT', scenario + ' must wait for a current result, not terminate on history');
+            assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario + ' must retain the durable reconciliation guard');
           }
           assert.equal(feedback[0].type, 'claim_error');
           assert.equal(stored.confirmation_number, '');
