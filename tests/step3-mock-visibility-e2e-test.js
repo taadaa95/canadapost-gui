@@ -96,7 +96,7 @@ const watchdog = setTimeout(() => {
   process.exit(1);
 }, TEST_TIMEOUT_MS);
 
-async function runScenario(mixed) {
+async function runScenario(mixed, early = false) {
   const root = path.resolve(__dirname, '..');
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-step3-visible-submit-'));
   const dataDir = path.join(userData, 'data');
@@ -140,10 +140,18 @@ async function runScenario(mixed) {
     const result = classifyEligibility(input, { asOf: '2026-07-20', classificationTimestamp: '2026-07-20T12:00:00.000Z' });
     claimDb.recordClassification(dbPath, blockedPin, result, input, { runId: trackingRunId });
   }
-  claimDb.finishRun(dbPath, trackingRunId, 'complete', { total: mixed ? 2 : 1, success: mixed ? 2 : 1 }, { synthetic: true });
+  const uncertainPin = early && mixed ? '9900000000000003' : '';
+  if (uncertainPin) {
+    const input = { ...classificationInput, trackingNumber: uncertainPin };
+    const result = classifyEligibility(input, { asOf: '2026-07-20', classificationTimestamp: '2026-07-20T12:00:00.000Z' });
+    claimDb.recordClassification(dbPath, uncertainPin, result, input, { runId: trackingRunId });
+  }
+  const total = (mixed ? 2 : 1) + Number(Boolean(uncertainPin));
+  const blockedCount = 1 + Number(Boolean(uncertainPin));
+  claimDb.finishRun(dbPath, trackingRunId, 'complete', { total, success: total }, { synthetic: true });
   const preview = require('../lib/step3-queue-service').previewCandidates(dbPath);
   assert(preview.items.some(item => item.recordId === classificationRecord.id));
-  assert.equal(preview.items.length, mixed ? 2 : 1);
+  assert.equal(preview.items.length, total);
   const selectedClassificationRecords = preview.items.map(({ recordId, evidenceHash, submissionDataHash }) => ({ recordId, evidenceHash, submissionDataHash }));
 
   const portal = createMockPortal({ defaultScenario: 'text-verification' });
@@ -203,6 +211,33 @@ async function runScenario(mixed) {
       document.getElementById('builtinBrowserSlot').scrollIntoView({ block: 'center' });
     }), 'Step 3 browser-slot activation', 15000);
 
+    if (early) {
+      fs.writeFileSync(path.join(dataDir, 'claim-run-summary.json'), JSON.stringify([{ trackingNumber: 'PREVIOUS-RUN', status: 'submitted' }]));
+      // Inject only into the disposable private worker inputs, after the main
+      // process has finalized the reviewed snapshot but before spawn.
+      await application.evaluate((_electron, args) => {
+        const requireApp = process.getBuiltinModule('module').createRequire(args.root + '/main.js');
+        const fs = requireApp('node:fs');
+        const workers = requireApp('./lib/runtime-workers');
+        const database = requireApp('./lib/claim-database');
+        const spawn = workers.spawnResolvedWorker;
+        workers.spawnResolvedWorker = (resolution, options) => {
+          if (options.env?.QUEUE_SNAPSHOT_PATH) {
+            const file = options.env.CLAIMS_CSV;
+            const original = fs.readFileSync(file, 'utf8');
+            const changed = original.replace(args.blockedPin + ',SYNTHETIC-REFERENCE,', args.blockedPin + ',,');
+            if (original === changed) throw new Error('Synthetic CSV mutation did not match the selected row');
+            fs.writeFileSync(file, changed);
+            if (args.uncertainPin) {
+              const id = database.beginClaimAttempt(args.dbPath, { trackingNumber: args.uncertainPin });
+              database.markFinalActionPending(args.dbPath, id);
+            }
+          }
+          return spawn(resolution, options);
+        };
+      }, { root, dbPath, blockedPin, uncertainPin });
+    }
+
     phase('starting executable synthetic submission');
     const started = await withTimeout(window.evaluate(selection => window.cpApp.runSubmit({
       webUsername: 'synthetic-user',
@@ -227,6 +262,7 @@ async function runScenario(mixed) {
       throw new Error(`Mock submission did not start: ${JSON.stringify({ started, measurement, portal: portal.stats() })}`);
     }
 
+    if (!early || mixed) {
     phase('waiting for manual verification event');
     try {
       await waitForProbe(application, 'events', 'manual_verification_required', 60000);
@@ -294,7 +330,7 @@ async function runScenario(mixed) {
 
     // The reviewed snapshot and worker already exist. Change only the
     // authoritative DB form while the worker is waiting on local verification.
-    claimDb.withDatabase(dbPath, connection => connection.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run('UNREVIEWED', blockedPin));
+    if (!early) claimDb.withDatabase(dbPath, connection => connection.prepare('UPDATE shipments SET reference_number=? WHERE tracking_number=?').run('UNREVIEWED', blockedPin));
     phase('completing synthetic verification');
     await withTimeout(application.evaluate(async ({ webContents }, expectedOrigin) => {
       const target = webContents.getAllWebContents().find(contents => contents.getURL().startsWith(expectedOrigin));
@@ -302,13 +338,17 @@ async function runScenario(mixed) {
       await target.executeJavaScript("document.getElementById('complete_verification').click(); true", true);
     }, origin), 'Synthetic verification completion', 30000);
 
+    }
+
     phase('waiting for synthetic submission completion');
     await waitForProbe(application, 'events', 'submit_complete', 90000);
     const expectedStatus = mixed ? 'complete_with_warnings' : 'blocked';
-    await waitForProbe(application, 'runs', expectedStatus, 30000, 'event.submit.blockedInstruction');
-    await window.waitForFunction(status => /Blocked: 1/.test(document.getElementById('step3OutcomeCounts').textContent) &&
-      document.getElementById('step3RunStatus').textContent === status &&
-      /Blocked \(refresh and review\): 1/.test(document.getElementById('step3CurrentAction').textContent), mixed ? 'Warnings' : 'Blocked', { timeout: 15000 });
+    await waitForProbe(application, 'runs', expectedStatus, 30000, uncertainPin ? 'event.submit.blockedCombinedInstruction' : 'event.submit.blockedInstruction');
+    await window.waitForFunction(args => document.getElementById('step3OutcomeCounts').textContent.includes('Blocked: ' + args.count) &&
+      document.getElementById('step3RunStatus').textContent === args.status &&
+      (args.history ? /reconcile in History: 1/.test(document.getElementById('step3CurrentAction').textContent)
+        : /Blocked \(refresh and review\): 1/.test(document.getElementById('step3CurrentAction').textContent)),
+    { count: blockedCount, status: mixed ? 'Warnings' : 'Blocked', history: Boolean(uncertainPin) }, { timeout: 15000 });
     const probe = await application.evaluate(() => globalThis.__step3Probe);
     /* global operations */
     const ui = await window.evaluate(() => ({
@@ -324,34 +364,50 @@ async function runScenario(mixed) {
       claim: probe.events.find(event => event?.type === 'claim_submitted'),
       errors: probe.events.filter(event => event?.type === 'error' || event?.type === 'claim_error'),
       runs: probe.runs,
-      blocked: probe.events.find(event => event?.type === 'claim_revalidation_blocked')
+      blocked: probe.events.find(event => event?.type === 'claim_revalidation_blocked' && event.trackingNumber === blockedPin),
+      blocks: probe.events.filter(event => event?.type === 'claim_revalidation_blocked')
     };
-    assert.strictEqual(result.complete.total, mixed ? 2 : 1, JSON.stringify(result));
+    assert.strictEqual(result.complete.total, total, JSON.stringify(result));
     assert.strictEqual(result.complete.succeeded, mixed ? 1 : 0);
-    assert.strictEqual(result.complete.blocked, 1);
+    assert.strictEqual(result.complete.blocked, blockedCount);
     assert.strictEqual(result.complete.unknown, 0);
     assert.equal(result.blocked.trackingNumber, blockedPin);
-    assert.equal(result.blocked.reason, 'STEP3_FORM_CHANGED');
-    assert.match(result.counts, /Blocked: 1/);
+    assert.equal(result.blocked.reason, early ? 'STEP3_REFERENCE_INVALID' : 'STEP3_FORM_CHANGED');
+    assert.equal(result.blocks.length, blockedCount);
+    assert(result.counts.includes('Blocked: ' + blockedCount));
     assert.match(result.runStatus, mixed ? /Warnings/ : /Blocked/);
-    assert.match(result.runAction, /Blocked \(refresh and review\): 1/);
+    if (uncertainPin) assert.match(result.runAction, /reconcile in History: 1/);
+    else assert.match(result.runAction, /Blocked \(refresh and review\): 1/);
     assert(result.logHeight > 0, 'warning summary must leave the bounded live log visible');
     assert(result.needsReview.some(item => item.tracking === blockedPin && item.kind === 'blocked' && /Refresh the queue/i.test(item.issue)));
     const persisted = claimDb.latestRunByType(dbPath, 'submission');
     assert.equal(persisted.status, expectedStatus);
-    assert.equal(persisted.total_items, mixed ? 2 : 1);
+    assert.equal(persisted.total_items, total);
     assert.equal(persisted.success_count, mixed ? 1 : 0);
-    assert.equal(persisted.warning_count, 1);
+    assert.equal(persisted.warning_count, blockedCount);
     assert.equal(persisted.failure_count, 0);
     const saved = JSON.parse(fs.readFileSync(result.complete.summaryPath, 'utf8'));
-    assert.equal(saved.length, mixed ? 2 : 1);
-    assert(saved.some(item => item.status === 'blocked' && item.trackingNumber === blockedPin && item.errorCode === 'STEP3_FORM_CHANGED'));
+    assert.equal(saved.length, total);
+    assert(saved.some(item => item.status === 'blocked' && item.trackingNumber === blockedPin && item.errorCode === (early ? 'STEP3_REFERENCE_INVALID' : 'STEP3_FORM_CHANGED')));
     assert.equal(claimDb.latestAttemptState(dbPath, blockedPin), null);
+    if (early) {
+      assert.equal(new Set(saved.map(item => item.trackingNumber)).size, total);
+      assert(!saved.some(item => item.trackingNumber === 'PREVIOUS-RUN'));
+      const archive = fs.readdirSync(dataDir).find(name => /^claim-run-summary-.*\.json$/.test(name));
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, archive), 'utf8')), saved);
+      if (uncertainPin) {
+        assert(result.blocks.some(item => item.trackingNumber === uncertainPin && item.errorCode === 'STEP3_UNRESOLVED_ATTEMPT' && item.blockInstruction === 'reconcile'));
+        assert(result.needsReview.some(item => item.tracking === uncertainPin && /reconcile/i.test(item.issue)));
+        assert.equal(claimDb.latestAttemptState(dbPath, uncertainPin).status, 'unknown');
+        assert.equal(claimDb.listClaimHistory(dbPath).filter(item => item.trackingNumber === uncertainPin && item.attemptNumber > 0).length, 1);
+      }
+    }
     assert.strictEqual(result.complete.failed, 0);
     assert.equal(Boolean(result.claim), mixed, 'unexpected mock submission');
     assert.strictEqual(result.errors.length, 0, JSON.stringify(result.errors));
 
     const stats = portal.stats();
+    if (early && !mixed) assert.equal(stats.requests, 0, 'entirely blocked selection must make no portal requests');
     if (mixed) {
       assert(stats.claimStages.receiver >= 1);
       assert(stats.claimStages.reference >= 1);
@@ -364,6 +420,7 @@ async function runScenario(mixed) {
     phase('validating history and diagnostics');
     const history = claimDb.listClaimHistory(dbPath, { status: 'submitted' });
     assert.strictEqual(history.length, mixed ? 1 : 0);
+    if (!early || mixed) {
     const diagnosticRoot = path.join(userData, 'logs', 'step3-runs');
     const latest = fs.readdirSync(diagnosticRoot).sort().at(-1);
     const runDirectory = path.join(diagnosticRoot, latest);
@@ -386,6 +443,7 @@ async function runScenario(mixed) {
       assert(!diagnosticText.includes(forbidden), `diagnostics exposed sensitive fixture value ${forbidden}`);
     }
 
+    }
     phase('assertions complete');
     process.stdout.write('Step 3 visible mock verification and synthetic live submission passed.\n');
   } catch (error) {
@@ -409,7 +467,7 @@ async function runScenario(mixed) {
   }
 }
 
-(async () => { await runScenario(true); await runScenario(false); })().then(() => {
+(async () => { await runScenario(true); await runScenario(false); await runScenario(false, true); await runScenario(true, true); })().then(() => {
   clearTimeout(watchdog);
 }).catch(error => {
   clearTimeout(watchdog);

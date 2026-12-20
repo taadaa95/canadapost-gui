@@ -429,6 +429,15 @@ const { loadLocale } = require('../lib/i18n');
       assert.equal(blocked.item, 'blocked');
       assert.equal(blocked.instruction, messages['event.submit.blockedInstruction']);
       assert.match(blocked.summary, locale === 'en-CA' ? /Blocked .*: 1/ : /Bloquées .*: 1/);
+      const reconcile = await window.evaluate(() => {
+        const instruction = window.describeEvent('submit', { type: 'claim_revalidation_blocked', row: 4, trackingNumber: 'SYN-RECONCILE', reason: 'STEP3_UNRESOLVED_ATTEMPT', blockInstruction: 'reconcile' });
+        const summary = window.describeEvent('submit', { type: 'submit_complete', total: 2, blocked: 2, blockedReconcile: 1, succeeded: 0, unknown: 0, failed: 0 });
+        return { instruction, summary, detail: operations.needsReview[0].blockInstruction };
+      });
+      assert.equal(reconcile.instruction, messages['event.submit.blockedReconcileInstruction']);
+      assert.equal(reconcile.detail, 'reconcile');
+      assert.match(reconcile.summary, locale === 'en-CA' ? /reconcile in History: 1/ : /rapprochement dans l’historique : 1/);
+
     }
 
   } finally {

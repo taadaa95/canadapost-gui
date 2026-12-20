@@ -74,6 +74,10 @@ const watchdog = setTimeout(() => {
         ['fr-not-submitted', 'unknown'], ['duplicate-question', 'unknown'], ['hidden-confirmation', 'unknown'],
         ['stale-confirmation', 'unknown'], ['stale-case', 'unknown'], ['contradictory-en', 'unknown'],
         ['contradictory-fr', 'unknown'], ['historical-failure', 'unknown'], ['unrelated-regions', 'unknown'], ['split-success', 'submitted'], ['success', 'submitted'], ['duplicate', 'already_submitted'],
+        ['history-nested-en', 'unknown'], ['history-section', 'unknown'], ['history-labelled-card', 'unknown'], ['history-nested-fr', 'unknown'], ['history-en', 'unknown'], ['history-fr', 'unknown'],
+        ['history-duplicate', 'unknown'], ['history-duplicate-fr', 'unknown'], ['history-rejection', 'unknown'], ['history-rejection-fr', 'unknown'],
+        ['history-frame', 'unknown'], ['history-delayed', 'submitted'], ['history-current', 'submitted'], ['history-current-conflict', 'unknown'], ['history-current-duplicate', 'already_submitted'], ['history-current-rejection', 'rejected'], ['history-current-two-tickets', 'unknown'],
+        ['split-error-alert', 'unknown'], ['split-error-plain', 'unknown'], ['split-duplicate', 'already_submitted'], ['split-rejection', 'rejected'],
         ['ineligible', 'rejected'], ['rejection', 'rejected'], ['delayed-submit', 'submitted']
       ].entries()) {
         const file = path.join(temp, 'app.sqlite');
@@ -84,7 +88,7 @@ const watchdog = setTimeout(() => {
         const result = await lifecycle.runFinalSubmission({
           click: mark => worker.clickCreateTicket(page, mark),
           markPending: () => db.markFinalActionPending(file, id),
-          capture: () => worker.waitForClaimOutcome(page, 3500, pin, i+1, temp, baseline),
+          capture: dispatch => worker.waitForClaimOutcome(page, 3500, pin, i+1, temp, { ...dispatch.actionBaseline, priorText: baseline }, dispatch.actionFrame),
           persist: outcome => db.completeClaimAttempt(file, id, outcome)
         });
         assert.equal(result.status, expected, scenario);
@@ -94,6 +98,8 @@ const watchdog = setTimeout(() => {
         const feedback = [];
         worker.emitPersistedClaimResult(stored, { row: i + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
         assert.equal(feedback[0].status, expected, scenario);
+        if (['history-delayed', 'history-current'].includes(scenario)) assert.equal(stored.confirmation_number, 'CP-777777');
+        if (scenario.startsWith('history-') && !['history-frame', 'history-labelled-card'].includes(scenario)) assert.match(result.pageText, /Claim history|Historique/);
         if (scenario === 'split-success') assert.equal(stored.confirmation_number, 'Cp-1234567');
         if (expected === 'unknown') {
           assert.equal(feedback[0].type, 'claim_error');

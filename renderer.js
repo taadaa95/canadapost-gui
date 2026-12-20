@@ -764,6 +764,7 @@ function registerDetailItem(item) {
     textPath: item.textPath || '',
     evidenceName: basename(item.screenshotPath || item.textPath || ''),
     eventType: item.eventType || '',
+    blockInstruction: item.blockInstruction || '',
     decision: item.decision || ''
   };
   operations.detailItems.set(id, normalized);
@@ -847,12 +848,17 @@ function makeClickableRow(row, item) {
   });
 }
 
+function blockedInstructionKey(instruction) {
+  return instruction === 'reconcile' ? 'event.submit.blockedReconcileInstruction'
+    : instruction === 'history' ? 'event.submit.blockedHistoryInstruction' : 'event.submit.blockedInstruction';
+}
+
 function resultDetailText(item) {
   if (!item) return '—';
+  if (item.kind === 'blocked') return tr(blockedInstructionKey(item.blockInstruction));
   if (item.issue) return localizedInterfaceValue(item.issue);
   if (item.kind === 'submitted') return tr('results.confirmedByCanadaPost', 'Confirmed by Canada Post success page');
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
-  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
   if (item.kind === 'already') return tr('results.duplicateDetected', 'Duplicate claim detected by Canada Post');
   if (item.kind === 'failed') return item.message || tr('results.needsAttention', 'Needs attention');
   if (item.kind === 'captcha') return item.message || tr('results.captchaCaptured', 'CAPTCHA screenshot captured; solve manually in browser');
@@ -1161,7 +1167,7 @@ function resultExplanation(item) {
   }
 
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
-  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
+  if (item.kind === 'blocked') return tr(blockedInstructionKey(item.blockInstruction));
   if (item.kind === 'already') {
     return trf('results.explanation.already', { message: item.message || tr('results.expectedDuplicateMessage') });
   }
@@ -1185,7 +1191,7 @@ function resultDecision(item) {
   }
 
   if (item.kind === 'unknown') return tr('event.submit.unknownInstruction');
-  if (item.kind === 'blocked') return tr('event.submit.blockedInstruction');
+  if (item.kind === 'blocked') return tr(blockedInstructionKey(item.blockInstruction));
   if (item.kind === 'already') {
     return trf('results.decision.already', { screenshot: item.screenshotPath ? basename(item.screenshotPath) : tr('results.notAvailable') });
   }
@@ -1788,12 +1794,13 @@ function describeEvent(stage, event) {
     }
     if (type === 'claim_revalidation_blocked') {
       state.blocked += 1;
-      const instruction = tr('event.submit.blockedInstruction');
-      const detail = detailForEvent('blocked', event, 'Blocked', { issue: instruction, message: instruction });
+      const instructionKey = blockedInstructionKey(event.blockInstruction);
+      const instruction = tr(instructionKey);
+      const detail = detailForEvent('blocked', event, 'Blocked', { issue: instruction, message: instruction, blockInstruction: event.blockInstruction });
       updateCurrentItem({ tracking: event.trackingNumber, row: event.row, step: 'Claim result received', result: 'Blocked', kind: 'blocked' });
       addRecentResult('blocked', event.trackingNumber, 'Blocked', event.row, detail);
       addNeedsReview('blocked', event.trackingNumber, instruction, event.row, '', detail);
-      setActionLocalized('event.submit.blockedInstruction', {}, instruction, 'step3');
+      setActionLocalized(instructionKey, {}, instruction, 'step3');
       setStatus('Warnings', 'warn', 'step3');
       return instruction;
     }
@@ -1828,8 +1835,15 @@ function describeEvent(stage, event) {
       setStatus(event.blocked && event.blocked === event.total ? 'Blocked' : event.unknown || event.blocked ? 'Warnings' : 'Complete', event.unknown || event.blocked ? 'warn' : 'good', 'step3');
       const values = { succeeded: event.succeeded, already: event.alreadySubmitted || 0, rejected: event.rejected || 0, unknown: event.unknown || 0, blocked: event.blocked || 0, failed: event.failed };
       const fallback = 'Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected/ineligible: {rejected}, Unknown (verify before retry): {unknown}, Blocked (refresh and review): {blocked}, Submission errors: {failed}.';
-      const summary = trf('event.submit.complete', values, fallback);
-      setActionLocalized('event.submit.complete', values, fallback, 'step3');
+      const historyBlocks = (event.blockedReconcile || 0) + (event.blockedHistory || 0);
+      const summaryKey = historyBlocks ? 'event.submit.completeWithHistoryBlocks' : 'event.submit.complete';
+      if (historyBlocks) {
+        values.refresh = values.blocked - historyBlocks;
+        values.reconcile = event.blockedReconcile || 0;
+        values.history = event.blockedHistory || 0;
+      }
+      const summary = trf(summaryKey, values, fallback);
+      setActionLocalized(summaryKey, values, fallback, 'step3');
       stopOperationsTimer();
       refreshHistory().catch(() => {});
       return summary;

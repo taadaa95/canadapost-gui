@@ -12,7 +12,10 @@ const SCENARIOS = Object.freeze([
   'browser-crash', 'worker-crash', 'missing-stage', 'rejection', 'timeout',
   'uncertain-confirmation', 'invalid-ticket', 'not-created', 'fr-enter-number',
   'fr-not-submitted', 'duplicate-question', 'hidden-confirmation', 'stale-confirmation',
-  'contradictory-en', 'contradictory-fr', 'historical-failure', 'stale-case', 'unrelated-regions', 'split-success'
+  'contradictory-en', 'contradictory-fr', 'historical-failure', 'stale-case', 'unrelated-regions', 'split-success',
+  'history-en', 'history-fr', 'history-nested-en', 'history-nested-fr', 'history-delayed', 'history-current', 'history-section', 'history-labelled-card', 'history-current-duplicate', 'history-current-rejection', 'history-current-two-tickets',
+  'history-duplicate', 'history-rejection', 'history-duplicate-fr', 'history-rejection-fr',
+  'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection'
 ]);
 
 function escapeHtml(value) {
@@ -100,6 +103,31 @@ function claimHtml(url, scenario) {
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
   }
+  if (scenario.startsWith('history-')) {
+    const fr = scenario.endsWith('-fr');
+    const heading = fr ? 'Historique' : 'Claim history';
+    const history = scenario.includes('duplicate') ? (fr ? 'Une demande de remboursement existe déjà pour ce colis.' : outcomes.duplicate)
+      : scenario.includes('rejection') ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : outcomes.ineligible)
+        : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567' : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
+    const nested = !['history-en', 'history-fr'].includes(scenario);
+    const card = `<aside><h2>${heading}</h2>${nested ? '<div>' : ''}<p>${history}</p>${nested ? '</div>' : ''}</aside>`;
+    const current = '<section role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-777777</p></section>';
+    if (scenario === 'history-delayed') return page('Processing', '<p>Processing your request…</p><div id="history"></div><div id="current"></div>',
+      `setTimeout(()=>document.getElementById('history').innerHTML=${JSON.stringify(card)},100);setTimeout(()=>document.getElementById('current').innerHTML=${JSON.stringify(current)},1500);`);
+    if (scenario === 'history-section') return page('Processing', '<p>Processing your request…</p>' + card.replace(/aside/g, 'section'));
+    if (scenario === 'history-labelled-card') return page('Processing', '<p>Processing your request…</p><div aria-label="Previous requests"><div role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-1234567</p></div></div>');
+    if (scenario === 'history-current-duplicate') return page('Ticket outcome', card + '<p role="status">' + outcomes.duplicate + '</p>');
+    if (scenario === 'history-current-rejection') return page('Ticket outcome', card + '<p role="status">' + outcomes.ineligible + '</p>');
+    if (scenario === 'history-current-two-tickets') return page('Ticket outcome', card + current + '<p role="alert">Confirmation number: CP-888888</p>');
+    if (scenario === 'history-frame') return page('Processing', '<p>Processing your request…</p><iframe srcdoc="Your request was submitted. Confirmation number: CP-1234567"></iframe>');
+    return page('Processing', '<p>Processing your request…</p>' + card +
+      (scenario === 'history-current' || scenario === 'history-current-conflict' ? current : '') +
+      (scenario === 'history-current-conflict' ? '<div role="alert">We couldn’t submit your claim.</div>' : ''));
+  }
+  if (scenario.startsWith('split-error-')) return page('Ticket outcome', '<div><p>Thank you. Service ticket number: CP-1234567.</p></div>' +
+    (scenario.endsWith('alert') ? '<div role="alert">' : '<div>') + 'We couldn’t submit your claim.</div>');
+  if (scenario === 'split-duplicate') return page('Ticket outcome', '<div role="status"><div>An inquiry or refund request</div><div>already exists for this tracking number.</div></div>');
+  if (scenario === 'split-rejection') return page('Ticket outcome', '<div role="status"><div>This package</div><div>is not eligible for a late-delivery refund.</div></div>');
   if (scenario === 'split-success') return page('Ticket outcome', '<div role="status"><div>Your ticket was created.</div><div>Ticket number: Cp-1234567</div></div>');
   if (scenario === 'unrelated-regions') return page('Ticket outcome', '<section><p>Your request was submitted.</p></section><aside><p>Confirmation number: CP-1234567</p></aside>');
   if (scenario === 'hidden-confirmation') return page('Ticket outcome', '<p>Processing your request.</p><p style="opacity:0">Your request was submitted. Confirmation number: QA-12345</p><p hidden>An inquiry of this type already exists.</p>');

@@ -1273,5 +1273,9 @@
   "step2.discardButton": "Abandonner le suivi incomplet",
   "event.submit.unknownInstruction": "Résultat inconnu. Vérifiez le résultat de Postes Canada dans l’historique avant toute nouvelle tentative.",
   "event.submit.blockedInstruction": "Demande bloquée avant la soumission. Actualisez la file et vérifiez de nouveau les lignes sélectionnées.",
+  "event.submit.blockedReconcileInstruction": "Demande bloquée avant la soumission. Vérifiez et rapprochez la demande existante dans l’historique avant toute nouvelle tentative.",
+  "event.submit.blockedHistoryInstruction": "Demande bloquée avant la soumission par un historique protégé. Consultez l’historique; ne soumettez pas de nouveau.",
+  "event.submit.blockedCombinedInstruction": "Examinez les demandes bloquées et rapprochez les demandes incertaines dans l’historique avant toute nouvelle tentative.",
+  "event.submit.completeWithHistoryBlocks": "Soumission terminée. Réussies : {succeeded}, Déjà soumises : {already}, Refusées : {rejected}, Inconnues (vérifier) : {unknown}, Bloquées : {blocked} (actualiser : {refresh}, rapprochement dans l’historique : {reconcile}, historique protégé : {history}), Erreurs : {failed}.",
   "event.submit.outcomeCounts": "Soumises : {submitted} · Existantes : {duplicate} · Refusées : {rejected} · Inconnues : {unknown} · Bloquées : {blocked} · Échecs : {failed}"
 }

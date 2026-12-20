@@ -2861,7 +2861,9 @@ registerIpcHandler('submit:run', async (_event, rawOptions = {}) => {
         return;
       }
 
-      emit('run', { status, messageKey: summary.unknown ? 'event.submit.unknownInstruction' : summary.blocked ? 'event.submit.blockedInstruction' : 'event.submit.claimComplete', message: summary.unknown ? 'Outcome unknown. Verify before retrying.' : summary.blocked ? 'Refresh the queue and review the selected rows again.' : 'Claim submission complete.', logPath });
+      const historyBlocks = Number(summary.blockedReconcile || 0) + Number(summary.blockedHistory || 0);
+      const messageKey = summary.unknown ? 'event.submit.unknownInstruction' : historyBlocks ? 'event.submit.blockedCombinedInstruction' : summary.blocked ? 'event.submit.blockedInstruction' : 'event.submit.claimComplete';
+      emit('run', { status, messageKey, message: summary.unknown ? 'Outcome unknown. Verify before retrying.' : historyBlocks ? 'Review blocked items and reconcile uncertain claims in History before retrying.' : summary.blocked ? 'Refresh the queue and review the selected rows again.' : 'Claim submission complete.', logPath });
     } catch (error) {
       appendStep3ElectronDiagnostic('submission-run-error', { message: error.message, stack: error.stack });
       activeStep3DiagnosticsDir = '';

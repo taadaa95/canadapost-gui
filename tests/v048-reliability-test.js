@@ -46,6 +46,9 @@ function candidate(database, pin, fields = {}) {
 
 function testOutcomes() {
   const statuses = [
+    ['Processing your request…\n\nClaim history\n\nYour request was submitted.\nConfirmation number: CP-1234567', undefined],
+    ['Processing your request…\n\nHistorique\n\nVotre demande a été soumise.\nNuméro de confirmation : CP-1234567', undefined],
+    ['Thank you. Service ticket number: CP-1234567.\n\nWe couldn’t submit your claim.', 'unknown'],
     ['Your ticket number CP-1234567 is invalid.', 'unknown'],
     ['Ticket number: CP-1234567 was not created.', 'unknown'],
     ['Saisissez votre numéro de confirmation : CP-1234567', 'unknown'],
@@ -207,6 +210,55 @@ function testReadiness() {
   assert.throws(() => db.markFinalActionPending(database, attempt, selected.submissionDataHash), error => error.code === 'STEP3_FORM_CHANGED');
   db.completeClaimAttempt(database, attempt, { status: 'failed' });
   assert.equal(submissionReadiness({ 'Tracking PIN': 'SYN-123', 'Reference #': '  ', 'Destination Postal Code': 'K1A0B1' }).ready, false);
+}
+
+function testEarlyBlockedRun(kind) {
+  const dir = path.join(root, 'early-' + kind);
+  fs.mkdirSync(dir);
+  const database = path.join(dir, 'app.sqlite');
+  const pin = '9900000000000031';
+  candidate(database, pin);
+  const selected = queue.previewCandidates(database).items[0];
+  const snapshot = queue.createRunSnapshot(database, [selected], { csvPath: path.join(dir, 'worker.csv'), snapshotPath: path.join(dir, 'snapshot.json') });
+  const before = readClaimsCsv(snapshot.csvPath).rows[0];
+  const summaryPath = path.join(dir, 'claim-run-summary.json');
+  fs.writeFileSync(summaryPath, JSON.stringify([{ trackingNumber: 'PREVIOUS-RUN', status: 'submitted' }]));
+  if (kind === 'form') {
+    const csv = fs.readFileSync(snapshot.csvPath, 'utf8');
+    fs.writeFileSync(snapshot.csvPath, csv.replace(/(^|,)"?SYN-REF"?,/m, '$1,'));
+    const after = readClaimsCsv(snapshot.csvPath).rows[0];
+    assert.equal(after['Reference #'], '');
+    assert.equal(after['Classification Input JSON'], before['Classification Input JSON']);
+  } else {
+    const attempt = db.beginClaimAttempt(database, { trackingNumber: pin });
+    db.markFinalActionPending(database, attempt);
+  }
+  const result = spawnSync(process.execPath, [path.resolve(__dirname, '../scripts/submit-claims.js')], {
+    env: { ...process.env, NODE_ENV: 'test', MOCK_PORTAL_ORIGIN: 'http://127.0.0.1:1',
+      BROWSER_MODE: 'builtin', DRY_RUN: 'false', DATA_DIR: dir, DATABASE_PATH: database,
+      CLAIMS_CSV: snapshot.csvPath, QUEUE_SNAPSHOT_PATH: snapshot.snapshotPath, QUEUE_SNAPSHOT_ID: String(snapshot.snapshotId),
+      CANADAPOST_SECRETS_STDIN: '1', CLAIM_STREET_NUMBER: '1', CLAIM_STREET_NAME: 'Example Street',
+      ELECTRON_CDP_URL: '', ELECTRON_TARGET_ID: '', MAX_CLAIMS: '' },
+    input: JSON.stringify({ username: 'synthetic', password: 'synthetic' }), encoding: 'utf8', timeout: 15000
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const events = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const complete = events.find(event => event.type === 'submit_complete');
+  assert.equal(complete.total, 1, kind + ': ' + JSON.stringify(complete));
+  assert.equal(complete.blocked, 1);
+  assert.equal(complete.unknown, 0);
+  assert.equal(complete.failed, 0);
+  const blocked = events.filter(event => event.type === 'claim_revalidation_blocked');
+  assert.equal(blocked.length, 1);
+  assert.equal(blocked[0].trackingNumber, pin);
+  assert.equal(blocked[0].errorCode, kind === 'form' ? 'STEP3_REFERENCE_INVALID' : 'STEP3_UNRESOLVED_ATTEMPT');
+  assert.equal(blocked[0].blockInstruction, kind === 'form' ? 'refresh' : 'reconcile');
+  const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0].trackingNumber, pin);
+  assert.equal(summary[0].status, 'blocked');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(name => /^claim-run-summary-.*\.json$/.test(name))), 'utf8')), summary);
+  assert.equal(db.listClaimHistory(database).filter(item => item.attemptNumber > 0).length, kind === 'form' ? 0 : 1);
 }
 
 function testCheckpoint() {
@@ -475,6 +527,8 @@ async function testSchemaUpgrade() {
     testBlockedSummary();
     await testSubmissionFaults();
     testReadiness();
+    testEarlyBlockedRun('form');
+    testEarlyBlockedRun('uncertain');
     testCheckpoint();
     await testBackups();
     await testSchemaUpgrade();

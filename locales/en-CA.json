@@ -1273,5 +1273,9 @@
   "step2.discardButton": "Discard incomplete tracking",
   "event.submit.unknownInstruction": "Outcome unknown. Verify the Canada Post result in History before retrying.",
   "event.submit.blockedInstruction": "Claim blocked before submission. Refresh the queue and review the selected rows again.",
+  "event.submit.blockedReconcileInstruction": "Claim blocked before submission. Verify and reconcile the existing claim in History before retrying.",
+  "event.submit.blockedHistoryInstruction": "Claim blocked before submission by protected claim history. Review History; do not resubmit.",
+  "event.submit.blockedCombinedInstruction": "Review blocked items and reconcile uncertain claims in History before retrying.",
+  "event.submit.completeWithHistoryBlocks": "Submission complete. Approved/success: {succeeded}, Already submitted: {already}, Rejected: {rejected}, Unknown (verify): {unknown}, Blocked: {blocked} (refresh: {refresh}, reconcile in History: {reconcile}, protected history: {history}), Errors: {failed}.",
   "event.submit.outcomeCounts": "Submitted: {submitted} · Existing: {duplicate} · Rejected: {rejected} · Unknown: {unknown} · Blocked: {blocked} · Failed: {failed}"
 }
