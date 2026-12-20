@@ -76,6 +76,9 @@ const watchdog = setTimeout(() => {
         ['contradictory-fr', 'unknown'], ['historical-failure', 'unknown'], ['unrelated-regions', 'unknown'], ['split-success', 'submitted'], ['success', 'submitted'], ['duplicate', 'already_submitted'],
         ['history-nested-en', 'unknown'], ['history-section', 'unknown'], ['history-labelled-card', 'unknown'], ['history-nested-fr', 'unknown'], ['history-en', 'unknown'], ['history-fr', 'unknown'],
         ['history-duplicate', 'unknown'], ['history-duplicate-fr', 'unknown'], ['history-rejection', 'unknown'], ['history-rejection-fr', 'unknown'],
+        ['history-duplicate-plain-en', 'unknown'], ['history-duplicate-plain-fr', 'unknown'],
+        ['history-rejection-plain-en', 'unknown'], ['history-rejection-plain-fr', 'unknown'],
+        ['history-duplicate-current', 'submitted'], ['history-rejection-current', 'submitted'],
         ['history-frame', 'unknown'], ['history-delayed', 'submitted'], ['history-current', 'submitted'], ['history-current-conflict', 'unknown'], ['history-current-duplicate', 'already_submitted'], ['history-current-rejection', 'rejected'], ['history-current-two-tickets', 'unknown'],
         ['split-error-alert', 'unknown'], ['split-error-plain', 'unknown'], ['split-duplicate', 'already_submitted'], ['split-rejection', 'rejected'],
         ['ineligible', 'rejected'], ['rejection', 'rejected'], ['delayed-submit', 'submitted']
@@ -98,10 +101,13 @@ const watchdog = setTimeout(() => {
         const feedback = [];
         worker.emitPersistedClaimResult(stored, { row: i + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
         assert.equal(feedback[0].status, expected, scenario);
-        if (['history-delayed', 'history-current'].includes(scenario)) assert.equal(stored.confirmation_number, 'CP-777777');
+        if (['history-delayed', 'history-current', 'history-duplicate-current', 'history-rejection-current'].includes(scenario)) assert.equal(stored.confirmation_number, 'CP-777777');
         if (scenario.startsWith('history-') && !['history-frame', 'history-labelled-card'].includes(scenario)) assert.match(result.pageText, /Claim history|Historique/);
         if (scenario === 'split-success') assert.equal(stored.confirmation_number, 'Cp-1234567');
         if (expected === 'unknown') {
+          if (scenario.startsWith('history-') && !scenario.startsWith('history-current-')) {
+            assert.equal(result.errorCode, 'UNKNOWN_RESULT', scenario + ' must wait for a current result, not terminate on history');
+          }
           assert.equal(feedback[0].type, 'claim_error');
           assert.equal(stored.confirmation_number, '');
           assert.equal(db.listClaimHistory(file).find(item => item.trackingNumber === pin).needsAttention, true);

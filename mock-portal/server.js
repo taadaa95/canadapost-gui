@@ -14,7 +14,8 @@ const SCENARIOS = Object.freeze([
   'fr-not-submitted', 'duplicate-question', 'hidden-confirmation', 'stale-confirmation',
   'contradictory-en', 'contradictory-fr', 'historical-failure', 'stale-case', 'unrelated-regions', 'split-success',
   'history-en', 'history-fr', 'history-nested-en', 'history-nested-fr', 'history-delayed', 'history-current', 'history-section', 'history-labelled-card', 'history-current-duplicate', 'history-current-rejection', 'history-current-two-tickets',
-  'history-duplicate', 'history-rejection', 'history-duplicate-fr', 'history-rejection-fr',
+  'history-duplicate', 'history-rejection', 'history-duplicate-fr', 'history-rejection-fr', 'history-duplicate-plain-en', 'history-duplicate-plain-fr',
+  'history-rejection-plain-en', 'history-rejection-plain-fr', 'history-duplicate-current', 'history-rejection-current',
   'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection'
 ]);
 
@@ -106,10 +107,10 @@ function claimHtml(url, scenario) {
   if (scenario.startsWith('history-')) {
     const fr = scenario.endsWith('-fr');
     const heading = fr ? 'Historique' : 'Claim history';
-    const history = scenario.includes('duplicate') ? (fr ? 'Une demande de remboursement existe déjà pour ce colis.' : outcomes.duplicate)
-      : scenario.includes('rejection') ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : outcomes.ineligible)
+    const history = scenario.startsWith('history-duplicate') ? (fr ? 'Une demande de remboursement existe déjà pour ce colis.' : outcomes.duplicate)
+      : scenario.startsWith('history-rejection') ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : outcomes.ineligible)
         : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567' : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
-    const nested = !['history-en', 'history-fr'].includes(scenario);
+    const nested = !(['history-en', 'history-fr'].includes(scenario) || scenario.includes('-plain-'));
     const card = `<aside><h2>${heading}</h2>${nested ? '<div>' : ''}<p>${history}</p>${nested ? '</div>' : ''}</aside>`;
     const current = '<section role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-777777</p></section>';
     if (scenario === 'history-delayed') return page('Processing', '<p>Processing your request…</p><div id="history"></div><div id="current"></div>',
@@ -121,7 +122,7 @@ function claimHtml(url, scenario) {
     if (scenario === 'history-current-two-tickets') return page('Ticket outcome', card + current + '<p role="alert">Confirmation number: CP-888888</p>');
     if (scenario === 'history-frame') return page('Processing', '<p>Processing your request…</p><iframe srcdoc="Your request was submitted. Confirmation number: CP-1234567"></iframe>');
     return page('Processing', '<p>Processing your request…</p>' + card +
-      (scenario === 'history-current' || scenario === 'history-current-conflict' ? current : '') +
+      (['history-current', 'history-current-conflict', 'history-duplicate-current', 'history-rejection-current'].includes(scenario) ? current : '') +
       (scenario === 'history-current-conflict' ? '<div role="alert">We couldn’t submit your claim.</div>' : ''));
   }
   if (scenario.startsWith('split-error-')) return page('Ticket outcome', '<div><p>Thank you. Service ticket number: CP-1234567.</p></div>' +
