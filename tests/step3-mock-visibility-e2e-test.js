@@ -78,13 +78,25 @@ async function removeDirectoryWithRetries(directory, attempts = 12) {
   return false;
 }
 
-async function waitForProbe(application, collection, type, timeoutMs, messageKey = '') {
+function readProbe(probePath) {
+  const probe = { events: [], runs: [] };
+  const lines = fs.readFileSync(probePath, 'utf8').split('\n');
+  // A read can overlap an append. Only consume complete newline-terminated
+  // records; malformed complete records still fail the test.
+  lines.pop();
+  for (const line of lines) {
+    if (!line) continue;
+    const { collection, payload } = JSON.parse(line);
+    probe[collection].push(payload);
+  }
+  return probe;
+}
+
+async function waitForProbe(probePath, collection, type, timeoutMs, messageKey = '') {
   const deadline = Date.now() + timeoutMs;
   do {
-    const match = await application.evaluate((_electron, args) =>
-      globalThis.__step3Probe[args.collection].find(item =>
-        (item.type || item.status) === args.type && (!args.messageKey || item.messageKey === args.messageKey)) || null,
-    { collection, type, messageKey });
+    const match = readProbe(probePath)[collection].find(item =>
+      (item.type || item.status) === type && (!messageKey || item.messageKey === messageKey));
     if (match) return match;
     await delay(100);
   } while (Date.now() < deadline);
@@ -181,18 +193,21 @@ async function runScenario(mixed, early = false) {
       30000
     );
     phase('installing non-interfering main-process event probes');
-    await withTimeout(application.evaluate(({ BrowserWindow }) => {
+    const probePath = path.join(userData, 'step3-test-probe.jsonl');
+    fs.writeFileSync(probePath, '', { mode: 0o600 });
+    await withTimeout(application.evaluate(({ BrowserWindow }, file) => {
+      const fs = process.getBuiltinModule('fs');
       const contents = BrowserWindow.getAllWindows()[0].webContents;
       const send = contents.send.bind(contents);
-      globalThis.__step3Probe = { events: [], runs: [] };
+
       // Preload subscriptions intentionally have a single owner. Observe the
       // actual messages before forwarding them to the unmodified renderer.
       contents.send = (channel, payload, ...rest) => {
-        if (channel === 'event' && payload?.stage === 'submit') globalThis.__step3Probe.events.push(payload.event);
-        if (channel === 'run') globalThis.__step3Probe.runs.push(payload);
+        if (channel === 'event' && payload?.stage === 'submit') fs.appendFileSync(file, JSON.stringify({ collection: 'events', payload: payload.event }) + '\n');
+        if (channel === 'run') fs.appendFileSync(file, JSON.stringify({ collection: 'runs', payload }) + '\n');
         return send(channel, payload, ...rest);
       };
-    }), 'Main-process event probe installation', 15000);
+    }, probePath), 'Main-process event probe installation', 15000);
 
     phase('validating hidden browser rejection');
     const hiddenStart = await withTimeout(window.evaluate(selection => window.cpApp.runSubmit({
@@ -265,9 +280,9 @@ async function runScenario(mixed, early = false) {
     if (!early || mixed) {
     phase('waiting for manual verification event');
     try {
-      await waitForProbe(application, 'events', 'manual_verification_required', 60000);
+      await waitForProbe(probePath, 'events', 'manual_verification_required', 60000);
     } catch (_error) {
-      const debug = { ...await application.evaluate(() => globalThis.__step3Probe), target: await window.evaluate(() => window.cpApp.builtinBrowserTargetState()) };
+      const debug = { ...readProbe(probePath), target: await window.evaluate(() => window.cpApp.builtinBrowserTargetState()) };
       const embedded = await application.evaluate(({ webContents }) => webContents.getAllWebContents()
         .filter(contents => contents.getType() !== 'window')
         .map(contents => ({ type: contents.getType(), url: contents.getURL(), title: contents.getTitle() })));
@@ -341,15 +356,15 @@ async function runScenario(mixed, early = false) {
     }
 
     phase('waiting for synthetic submission completion');
-    await waitForProbe(application, 'events', 'submit_complete', 90000);
+    await waitForProbe(probePath, 'events', 'submit_complete', 90000);
     const expectedStatus = mixed ? 'complete_with_warnings' : 'blocked';
-    await waitForProbe(application, 'runs', expectedStatus, 30000, uncertainPin ? 'event.submit.blockedCombinedInstruction' : 'event.submit.blockedInstruction');
+    await waitForProbe(probePath, 'runs', expectedStatus, 30000, uncertainPin ? 'event.submit.blockedCombinedInstruction' : 'event.submit.blockedInstruction');
     await window.waitForFunction(args => document.getElementById('step3OutcomeCounts').textContent.includes('Blocked: ' + args.count) &&
       document.getElementById('step3RunStatus').textContent === args.status &&
       (args.history ? /reconcile in History: 1/.test(document.getElementById('step3CurrentAction').textContent)
         : /Blocked \(refresh and review\): 1/.test(document.getElementById('step3CurrentAction').textContent)),
     { count: blockedCount, status: mixed ? 'Warnings' : 'Blocked', history: Boolean(uncertainPin) }, { timeout: 15000 });
-    const probe = await application.evaluate(() => globalThis.__step3Probe);
+    const probe = readProbe(probePath);
     /* global operations */
     const ui = await window.evaluate(() => ({
       counts: document.getElementById('step3OutcomeCounts').textContent,
