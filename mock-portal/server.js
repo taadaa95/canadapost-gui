@@ -16,7 +16,10 @@ const SCENARIOS = Object.freeze([
   'history-en', 'history-fr', 'history-nested-en', 'history-nested-fr', 'history-delayed', 'history-current', 'history-section', 'history-labelled-card', 'history-current-duplicate', 'history-current-rejection', 'history-current-two-tickets',
   'history-duplicate', 'history-rejection', 'history-duplicate-fr', 'history-rejection-fr', 'history-duplicate-plain-en', 'history-duplicate-plain-fr',
   'history-rejection-plain-en', 'history-rejection-plain-fr', 'history-duplicate-current', 'history-rejection-current',
-  'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection'
+  'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection',
+  'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
+  'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
+  'scope-conflict', 'scope-insufficient'
 ]);
 
 function escapeHtml(value) {
@@ -103,6 +106,30 @@ function claimHtml(url, scenario) {
   };
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
+  }
+  if (scenario.startsWith('scope-')) {
+    const fr = scenario.endsWith('-fr');
+    const history = scenario === 'scope-duplicate' ? outcomes.duplicate
+      : scenario === 'scope-rejection' ? outcomes.ineligible
+        : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567'
+          : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
+    const heading = `<h2>${fr ? 'Historique' : 'Claim history'}${scenario === 'scope-count' ? ' <span class="count">(1)</span>' : ''}</h2>`;
+    const title = ['scope-direct', 'scope-month', 'scope-count'].includes(scenario) ? heading
+      : `<div class="section-title">${fr ? '<div>' + heading + '</div>' : heading}</div>`;
+    const card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
+    const current = '<section role="status"><p>Your ticket was created.</p><p>Ticket number: CP-777777</p></section>';
+    let result = '<main>Processing your request…</main>';
+    let neighboring = '';
+    if (scenario === 'scope-neighbor') neighboring = `<section><h2>Submission result</h2>${current}</section>`;
+    if (scenario === 'scope-current-duplicate') result = `<main><section role="status"><p>${outcomes.duplicate}</p></section></main>`;
+    if (scenario === 'scope-current-rejection') result = `<main><section role="status"><p>${outcomes.ineligible}</p></section></main>`;
+    if (scenario === 'scope-conflict') result = `<main>${current}<p role="alert">We couldn’t submit your claim.</p></main>`;
+    if (scenario === 'scope-insufficient') result = '<main><p role="status">Ticket number: CP-777777</p></main>';
+    // Keep the main and history as actual sibling sections, not children of
+    // the generic mock page's main wrapper. This is the reviewed DOM shape.
+    const script = scenario === 'scope-delayed'
+      ? `<script>setTimeout(()=>document.querySelector('main').innerHTML=${JSON.stringify(current)},1500);</script>` : '';
+    return `<!doctype html><html lang="${fr ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body>${result}${card}${neighboring}${script}</body></html>`;
   }
   if (scenario.startsWith('history-')) {
     const fr = scenario.endsWith('-fr');

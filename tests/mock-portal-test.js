@@ -28,6 +28,82 @@ function withTimeout(promise, label, timeoutMs = CLEANUP_TIMEOUT_MS) {
   });
 }
 
+// Separate invocation uses the same browser, click, capture, durable outcome
+// and review-feedback path as the existing mock suite, without increasing its
+// watchdog or dropping any existing cases. Accumulate failures so both of the
+// reviewed reproductions (static and delayed) are visible in one CI run.
+async function testSectionScope(page, origin) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-section-scope-'));
+  const file = path.join(temp, 'app.sqlite');
+  const failures = [];
+  const cases = [
+    ['scope-direct', 'unknown', '', true],
+    ['scope-wrapped', 'unknown', '', true],
+    ['scope-delayed', 'submitted', 'CP-777777'],
+    ['scope-deep-fr', 'unknown', '', true],
+    ['scope-count', 'unknown', '', true],
+    ['scope-month', 'unknown', '', true],
+    ['scope-neighbor', 'submitted', 'CP-777777'],
+    ['scope-duplicate', 'unknown', '', true],
+    ['scope-rejection', 'unknown', '', true],
+    ['scope-current-duplicate', 'already_submitted', ''],
+    ['scope-current-rejection', 'rejected', ''],
+    ['scope-conflict', 'unknown', ''],
+    ['scope-insufficient', 'unknown', '']
+  ];
+  try {
+    for (const [index, [scenario, expected, ticket, timeout]] of cases.entries()) {
+      const pin = `SYNTHETIC-SCOPE-${index}`;
+      await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
+      const baseline = await worker.collectOutcomeText(page);
+      assert.doesNotMatch(baseline, /CP-1234567|CP-777777/, scenario + ' must start on a neutral review page');
+      const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+      let captured;
+      const result = await lifecycle.runFinalSubmission({
+        click: mark => worker.clickCreateTicket(page, mark),
+        markPending: () => db.markFinalActionPending(file, id),
+        capture: async dispatch => {
+          assert.strictEqual(dispatch.actionFrame, page.mainFrame(), scenario);
+          captured = await worker.waitForClaimOutcome(page, 3500, pin, index + 1, temp, { ...dispatch.actionBaseline, priorText: baseline }, dispatch.actionFrame);
+          return captured;
+        },
+        persist: outcome => db.completeClaimAttempt(file, id, outcome)
+      });
+      const stored = db.latestAttemptState(file, pin);
+      const feedback = [];
+      worker.emitPersistedClaimResult(stored, { row: index + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
+      const retry = db.canAutomaticallyAttempt(file, pin).allowed;
+      const needsAttention = db.listClaimHistory(file).find(item => item.trackingNumber === pin).needsAttention;
+      // Log only synthetic identifiers/status so the original failure is
+      // verifiable even when more than one layout exposes the defect.
+      process.stdout.write(`[section-scope] ${scenario} ${JSON.stringify({ status: stored.status, ticket: stored.confirmation_number, captureCode: captured.errorCode || '', retry, needsAttention, feedback: feedback[0].status })}\n`);
+      try {
+        assert.equal(result.status, expected, scenario);
+        assert.equal(stored.status, expected, scenario);
+        assert.equal(stored.confirmation_number, ticket, scenario);
+        assert.equal(retry, false, scenario);
+        assert.equal(feedback[0].status, expected, scenario);
+        assert.match(captured.pageText, /Claim history|Historique/, scenario);
+        if (!['scope-duplicate', 'scope-rejection'].includes(scenario)) assert.match(captured.pageText, /CP-1234567/, scenario);
+        if (ticket) assert.match(captured.pageText, /CP-777777/, scenario);
+        if (timeout) assert.equal(captured.errorCode, 'UNKNOWN_RESULT', scenario + ' must continue polling');
+        if (expected === 'unknown') {
+          assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario);
+          assert.equal(needsAttention, true, scenario);
+          assert.equal(feedback[0].type, 'claim_error', scenario);
+        } else {
+          assert.equal(needsAttention, false, scenario);
+        }
+      } catch (error) {
+        failures.push(error.message);
+      }
+    }
+    assert.equal(failures.length, 0, failures.join('\n'));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 const watchdog = setTimeout(() => {
   process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
   process.exit(1);
@@ -41,6 +117,9 @@ const watchdog = setTimeout(() => {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
+    if (process.argv.includes('--section-scope')) {
+      await testSectionScope(page, origin);
+    } else {
     for (const required of ['changed-selector', 'missing-stage', 'redirect', 'verification-required', 'text-verification', 'duplicate', 'rejection', 'timeout', 'uncertain-confirmation']) assert.ok(SCENARIOS.includes(required));
     for (const scenario of SCENARIOS.filter(value => !['network-failure', 'browser-crash', 'worker-crash', 'timeout'].includes(value))) {
       const response = await page.goto(`${origin}/login?scenario=${scenario}`, { waitUntil: 'domcontentloaded', timeout: 6000 }).catch(() => null);
@@ -121,6 +200,7 @@ const watchdog = setTimeout(() => {
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
     const timeoutResponse = await page.goto(`${origin}/login?scenario=timeout`, { timeout: 100 }).catch(() => null);
     assert.strictEqual(timeoutResponse, null);
+    }
   } finally {
     const cleanup = await Promise.allSettled([
       withTimeout(browser.close(), 'Chromium shutdown'),
