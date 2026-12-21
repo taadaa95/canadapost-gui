@@ -104,12 +104,12 @@ async function testSectionScope(page, origin) {
   }
 }
 
-const watchdog = setTimeout(() => {
-  process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
-  process.exit(1);
-}, TEST_TIMEOUT_MS);
-
-(async () => {
+async function runMockPortalTests(sectionScope) {
+  const watchdog = setTimeout(() => {
+    process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
+    process.exit(1);
+  }, TEST_TIMEOUT_MS);
+  try {
   const portal = createMockPortal();
   const origin = await portal.start();
   process.env.NODE_ENV = 'test';
@@ -117,7 +117,7 @@ const watchdog = setTimeout(() => {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
-    if (process.argv.includes('--section-scope')) {
+    if (sectionScope) {
       await testSectionScope(page, origin);
     } else {
     for (const required of ['changed-selector', 'missing-stage', 'redirect', 'verification-required', 'text-verification', 'duplicate', 'rejection', 'timeout', 'uncertain-confirmation']) assert.ok(SCENARIOS.includes(required));
@@ -209,10 +209,16 @@ const watchdog = setTimeout(() => {
     const failedCleanup = cleanup.find(result => result.status === 'rejected');
     if (failedCleanup) throw failedCleanup.reason;
   }
-  clearTimeout(watchdog);
-  process.stdout.write('Mock portal tests passed.\n');
+  process.stdout.write(sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
+(async () => {
+  if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
+  await runMockPortalTests(true);
 })().catch(error => {
-  clearTimeout(watchdog);
   process.stderr.write(`${error.stack || error.message}\n`);
   process.exit(1);
 });
