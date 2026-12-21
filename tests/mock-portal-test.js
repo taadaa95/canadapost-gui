@@ -60,7 +60,10 @@ async function testSectionScope(page, origin) {
     ['scope-previous-demandes-fr', 'unknown', '', true],
     ['scope-previous-reclamations-fr', 'unknown', '', true],
     ['scope-count-attached', 'unknown', '', true],
-    ['scope-live-conflict', 'unknown', '']
+    ['scope-live-conflict', 'unknown', ''],
+    ['scope-live-secondary-error', 'unknown', ''],
+    ['scope-live-pending', 'unknown', '', true],
+    ['scope-live-nested-card', 'unknown', '', true]
   ];
   try {
     for (const [index, [scenario, expected, ticket, timeout]] of cases.entries()) {
@@ -80,6 +83,12 @@ async function testSectionScope(page, origin) {
         },
         persist: outcome => db.completeClaimAttempt(file, id, outcome)
       });
+      if (scenario === 'scope-unrecognised-delayed') {
+        // Use the actual worker's review-evidence writer after durable outcome
+        // persistence, exactly as the live worker does.
+        const artifacts = await worker.saveOptionalClaimArtifacts(page, temp, 'claim-submitted', index + 1, captured.pageText);
+        db.completeClaimAttempt(file, id, { ...result, ...artifacts });
+      }
       const stored = db.latestAttemptState(file, pin);
       const feedback = [];
       worker.emitPersistedClaimResult(stored, { row: index + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
@@ -99,6 +108,17 @@ async function testSectionScope(page, origin) {
           if (!['scope-duplicate', 'scope-rejection', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection'].includes(scenario)) assert.match(captured.pageText, /CP-1234567/, scenario);
         }
         if (ticket) assert.match(captured.pageText, /CP-777777/, scenario);
+        if (scenario === 'scope-unrecognised-delayed') {
+          assert.ok(stored.text_path, 'the saved attempt links to its review evidence');
+          const savedText = fs.readFileSync(stored.text_path, 'utf8');
+          assert.equal(savedText, captured.pageText + '\n');
+          assert.match(savedText, /CP-1234567/);
+          assert.match(savedText, /CP-777777/);
+        }
+        if (['scope-live-conflict', 'scope-live-secondary-error'].includes(scenario)) {
+          assert.match(captured.pageText, /CP-777777/, scenario);
+          assert.equal(captured.errorCode, 'AMBIGUOUS_RESULT', scenario);
+        }
         if (timeout) assert.equal(captured.errorCode, 'UNKNOWN_RESULT', scenario + ' must continue polling');
         if (expected === 'unknown') {
           assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario);

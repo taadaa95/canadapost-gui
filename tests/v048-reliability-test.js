@@ -99,6 +99,27 @@ function testOutcomes() {
   assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Other requests'] }, current] }).status, 'unknown');
   assert.equal(classifyClaimOutcome({ regions: [{ ...current, primary: false }] }).confirmationNumber, 'CP-777777');
   assert.equal(classifyClaimOutcome({ regions: [{ ...processing, primary: false }, { ...historical, labels: ['Other requests'] }] }), null);
+  // An explicitly live result has stronger structural association to this
+  // action than an independently scoped, unlabelled secondary card. A plain
+  // current-looking assertion alone cannot override ambiguous siblings.
+  const secondary = { ...historical, labels: ['Other requests'] };
+  const live = { ...current, live: true };
+  const evidence = (...regions) => ({ regions });
+  assert.equal(classifyClaimOutcome(evidence(processing, secondary, live))?.confirmationNumber, 'CP-777777');
+  for (const text of ['An inquiry or refund request already exists for this tracking number.', 'This package is not eligible for a late-delivery refund.']) {
+    assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, text })), null);
+    assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, text }, live))?.confirmationNumber, 'CP-777777');
+  }
+  for (const label of ['Demandes précédentes', 'Réclamations précédentes', 'Claim history1']) {
+    const historicalLive = { ...historical, labels: [label], primary: true, live: true };
+    assert.equal(classifyClaimOutcome(evidence(processing, historicalLive)), null, label);
+    assert.equal(classifyClaimOutcome(evidence(processing, historicalLive, live))?.confirmationNumber, 'CP-777777', label);
+  }
+  assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, primary: true, live: true }, live))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence({ ...processing, live: true }, { ...secondary, primary: true, live: true })), null);
+  const error = { ...secondary, text: 'We couldn’t submit your claim.', labels: [] };
+  assert.equal(classifyClaimOutcome(evidence(processing, live, error))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence(processing, live, { ...error, primary: true, live: true }))?.status, 'unknown');
   assert.equal(extractConfirmationNumber('Ticket number pending'), '');
   assert.equal(extractConfirmationNumber('Reference Number 1 4437985733418118'), '');
 }

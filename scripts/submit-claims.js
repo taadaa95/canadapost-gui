@@ -1947,20 +1947,22 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
         range.selectNodeContents(node);
         if (![...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) return;
         const element = node.parentElement;
-        const explicitRegion = element.closest(resultSelector);
-        const region = explicitRegion || element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
+        // The nearest semantic boundary owns this evidence. A card nested
+        // inside a main or live container is still an independent scope.
+        const semanticScope = element.closest(landmarkSelector + ',' + resultSelector) || document.body;
+        const live = semanticScope.matches(resultSelector);
+        const region = live ? semanticScope : element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
         const block = element.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
-        const semanticScope = explicitRegion || element.closest(landmarkSelector) || document.body;
         if (!scopeIds.has(semanticScope)) scopeIds.set(semanticScope, ++nextScope);
         const scopeId = scopeIds.get(semanticScope);
-        const primary = Boolean(explicitRegion || element.closest('main,[role="main"]'));
+        const primary = live || semanticScope.matches('main,[role="main"]');
         const text = node.textContent.replace(/\s+/g, ' ').trim();
         const previous = regions[regions.length - 1];
         const changed = !previous || region !== lastRegion || previous.ancillary !== ancillary ||
-          previous.primary !== primary || previous.scopeId !== scopeId || JSON.stringify(previous.labels) !== JSON.stringify(labels);
+          previous.primary !== primary || previous.live !== live || previous.scopeId !== scopeId || JSON.stringify(previous.labels) !== JSON.stringify(labels);
         if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
         parts.push(text);
-        if (changed) regions.push({ labels, ancillary, primary, scopeId, text });
+        if (changed) regions.push({ labels, ancillary, primary, live, scopeId, text });
         else previous.text += (block !== lastBlock ? '\n' : ' ') + text;
         lastRegion = region;
         lastBlock = block;
@@ -2766,6 +2768,7 @@ module.exports = {
   waitForClaimNavigationProgress,
   collectOutcomeText,
   waitForClaimOutcome,
+  saveOptionalClaimArtifacts,
   clickCreateTicket,
   finishCli,
   openClaimBrowser,

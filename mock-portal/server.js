@@ -21,7 +21,8 @@ const SCENARIOS = Object.freeze([
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
   'scope-conflict', 'scope-insufficient', 'scope-unrecognised', 'scope-unscoped', 'scope-ambiguous-unscoped',
   'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection',
-  'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached', 'scope-live-conflict'
+  'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached', 'scope-live-conflict',
+  'scope-live-secondary-error', 'scope-live-pending', 'scope-live-nested-card'
 ]);
 
 function escapeHtml(value) {
@@ -131,6 +132,9 @@ function claimHtml(url, scenario) {
     const script = delayed ? `<script>setTimeout(()=>document.getElementById('result').textContent='Your ticket was created. Ticket number: CP-777777',1500);</script>` : '';
     let result = scenario === 'scope-unrecognised' ? '<main>Processing your request…</main>' + card : `<main>${pending}${card}</main>`;
     if (scenario === 'scope-live-conflict') result = `<main><p role="status">Your ticket was created. Ticket number: CP-777777</p><section role="status"><p>${history}</p></section></main>`;
+    if (scenario === 'scope-live-secondary-error') result = `<main><p role="status">Your ticket was created. Ticket number: CP-777777</p><section><p>We couldn’t submit your claim.</p></section>${card}</main>`;
+    if (scenario === 'scope-live-pending') result = `<main><p role="status">Processing your request…</p>${card.replace('<div><p>', '<div role="status"><p>')}</main>`;
+    if (scenario === 'scope-live-nested-card') result = `<main role="status">${pending}${card}</main>`;
     return `<!doctype html><html lang="${fr ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body>${result}${script}</body></html>`;
   }
   if (scenario.startsWith('scope-')) {
@@ -139,7 +143,7 @@ function claimHtml(url, scenario) {
       : scenario === 'scope-rejection' ? outcomes.ineligible
         : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567'
           : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
-    const heading = `<h2>${fr ? 'Historique' : ['scope-unrecognised', 'scope-ambiguous-unscoped'].includes(scenario) ? 'Other requests' : 'Claim history'}${scenario === 'scope-count' ? ' <span class="count">(1)</span>' : ''}</h2>`;
+    const heading = `<h2>${fr ? 'Historique' : scenario === 'scope-ambiguous-unscoped' ? 'Other requests' : 'Claim history'}${scenario === 'scope-count' ? ' <span class="count">(1)</span>' : ''}</h2>`;
     const title = ['scope-direct', 'scope-month', 'scope-count'].includes(scenario) ? heading
       : `<div class="section-title">${fr ? '<div>' + heading + '</div>' : heading}</div>`;
     let card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
