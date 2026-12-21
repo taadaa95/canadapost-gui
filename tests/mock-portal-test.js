@@ -52,7 +52,15 @@ async function testSectionScope(page, origin) {
     ['scope-insufficient', 'unknown', ''],
     ['scope-unrecognised', 'unknown', '', true],
     ['scope-unscoped', 'submitted', 'CP-777777'],
-    ['scope-ambiguous-unscoped', 'unknown', '', true]
+    ['scope-ambiguous-unscoped', 'unknown', '', true],
+    ['scope-unrecognised-inside', 'unknown', '', true],
+    ['scope-unrecognised-delayed', 'submitted', 'CP-777777'],
+    ['scope-unrecognised-duplicate', 'unknown', '', true],
+    ['scope-unrecognised-rejection', 'unknown', '', true],
+    ['scope-previous-demandes-fr', 'unknown', '', true],
+    ['scope-previous-reclamations-fr', 'unknown', '', true],
+    ['scope-count-attached', 'unknown', '', true],
+    ['scope-live-conflict', 'unknown', '']
   ];
   try {
     for (const [index, [scenario, expected, ticket, timeout]] of cases.entries()) {
@@ -87,8 +95,8 @@ async function testSectionScope(page, origin) {
         assert.equal(retry, false, scenario);
         assert.equal(feedback[0].status, expected, scenario);
         if (scenario !== 'scope-unscoped') {
-          assert.match(captured.pageText, /Claim history|Historique|Other requests/, scenario);
-          if (!['scope-duplicate', 'scope-rejection'].includes(scenario)) assert.match(captured.pageText, /CP-1234567/, scenario);
+          if (scenario !== 'scope-live-conflict') assert.match(captured.pageText, /Claim history|Historique|Other requests|Demandes précédentes|Réclamations précédentes/, scenario);
+          if (!['scope-duplicate', 'scope-rejection', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection'].includes(scenario)) assert.match(captured.pageText, /CP-1234567/, scenario);
         }
         if (ticket) assert.match(captured.pageText, /CP-777777/, scenario);
         if (timeout) assert.equal(captured.errorCode, 'UNKNOWN_RESULT', scenario + ' must continue polling');

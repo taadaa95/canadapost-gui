@@ -19,7 +19,9 @@ const SCENARIOS = Object.freeze([
   'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection',
   'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
-  'scope-conflict', 'scope-insufficient', 'scope-unrecognised', 'scope-unscoped', 'scope-ambiguous-unscoped'
+  'scope-conflict', 'scope-insufficient', 'scope-unrecognised', 'scope-unscoped', 'scope-ambiguous-unscoped',
+  'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection',
+  'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached', 'scope-live-conflict'
 ]);
 
 function escapeHtml(value) {
@@ -106,6 +108,30 @@ function claimHtml(url, scenario) {
   };
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
+  }
+  if (['scope-unrecognised', 'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate',
+    'scope-unrecognised-rejection', 'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached',
+    'scope-live-conflict'].includes(scenario)) {
+    const heading = {
+      'scope-previous-demandes-fr': 'Demandes précédentes',
+      'scope-previous-reclamations-fr': 'Réclamations précédentes',
+      'scope-count-attached': 'Claim history<span>1</span>'
+    }[scenario] || 'Other requests';
+    const fr = scenario.endsWith('-fr');
+    const history = scenario === 'scope-unrecognised-duplicate' ? outcomes.duplicate
+      : scenario === 'scope-unrecognised-rejection' ? outcomes.ineligible
+        : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567'
+          : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
+    // A and B differ only in the card's location. Known historic headings
+    // additionally enclose a status role, to test heading normalization even
+    // when historical content has an otherwise plausible live-result role.
+    const card = `<section><div><h2>${heading}</h2></div><div${fr || scenario === 'scope-count-attached' ? ' role="status"' : ''}><p>${history}</p></div></section>`;
+    const delayed = scenario === 'scope-unrecognised-delayed';
+    const pending = delayed ? '<p id="result" role="status">Processing your request…</p>' : '<p>Processing your request…</p>';
+    const script = delayed ? `<script>setTimeout(()=>document.getElementById('result').textContent='Your ticket was created. Ticket number: CP-777777',1500);</script>` : '';
+    let result = scenario === 'scope-unrecognised' ? '<main>Processing your request…</main>' + card : `<main>${pending}${card}</main>`;
+    if (scenario === 'scope-live-conflict') result = `<main><p role="status">Your ticket was created. Ticket number: CP-777777</p><section role="status"><p>${history}</p></section></main>`;
+    return `<!doctype html><html lang="${fr ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body>${result}${script}</body></html>`;
   }
   if (scenario.startsWith('scope-')) {
     const fr = scenario.endsWith('-fr');
