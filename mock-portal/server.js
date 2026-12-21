@@ -3,6 +3,13 @@
 const http = require('http');
 const { URL } = require('url');
 
+// Keep registration and rendering of the nested-layout fixtures in sync.
+const NESTED_SCOPE_SCENARIOS = Object.freeze([
+  'scope-unrecognised', 'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate',
+  'scope-unrecognised-rejection', 'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached',
+  'scope-live-conflict', 'scope-live-secondary-error', 'scope-live-pending', 'scope-live-nested-card'
+]);
+
 const SCENARIOS = Object.freeze([
   'success', 'invalid-credentials', 'cookie-banner', 'verification-required',
   'text-verification',
@@ -19,10 +26,8 @@ const SCENARIOS = Object.freeze([
   'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection',
   'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
-  'scope-conflict', 'scope-insufficient', 'scope-unrecognised', 'scope-unscoped', 'scope-ambiguous-unscoped',
-  'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection',
-  'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached', 'scope-live-conflict',
-  'scope-live-secondary-error', 'scope-live-pending', 'scope-live-nested-card'
+  'scope-conflict', 'scope-insufficient', 'scope-unscoped', 'scope-ambiguous-unscoped',
+  ...NESTED_SCOPE_SCENARIOS
 ]);
 
 function escapeHtml(value) {
@@ -110,9 +115,7 @@ function claimHtml(url, scenario) {
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
   }
-  if (['scope-unrecognised', 'scope-unrecognised-inside', 'scope-unrecognised-delayed', 'scope-unrecognised-duplicate',
-    'scope-unrecognised-rejection', 'scope-previous-demandes-fr', 'scope-previous-reclamations-fr', 'scope-count-attached',
-    'scope-live-conflict'].includes(scenario)) {
+  if (NESTED_SCOPE_SCENARIOS.includes(scenario)) {
     const heading = {
       'scope-previous-demandes-fr': 'Demandes précédentes',
       'scope-previous-reclamations-fr': 'Réclamations précédentes',

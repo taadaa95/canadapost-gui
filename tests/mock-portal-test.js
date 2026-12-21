@@ -108,7 +108,15 @@ async function testSectionScope(page, origin) {
           if (!['scope-duplicate', 'scope-rejection', 'scope-unrecognised-duplicate', 'scope-unrecognised-rejection'].includes(scenario)) assert.match(captured.pageText, /CP-1234567/, scenario);
         }
         if (ticket) assert.match(captured.pageText, /CP-777777/, scenario);
+        // Verify the fixture shape itself, so a generic fallback page with an
+        // accidentally correct status cannot pass a structural regression.
+        if (scenario === 'scope-unrecognised') assert.equal(await page.locator('main + section').count(), 1, scenario);
+        if (scenario === 'scope-unrecognised-inside') assert.equal(await page.locator('main > section').count(), 1, scenario);
+        if (scenario === 'scope-live-pending') assert.equal(await page.locator('main [role="status"]').count(), 2, scenario);
+        if (scenario === 'scope-live-nested-card') assert.equal(await page.locator('main[role="status"] > section').count(), 1, scenario);
+        if (scenario === 'scope-live-secondary-error') assert.equal(await page.getByText('We couldn’t submit your claim.', { exact: true }).count(), 1, scenario);
         if (scenario === 'scope-unrecognised-delayed') {
+          assert.equal(await page.locator('main > #result[role="status"]').textContent(), 'Your ticket was created. Ticket number: CP-777777');
           assert.ok(stored.text_path, 'the saved attempt links to its review evidence');
           const savedText = fs.readFileSync(stored.text_path, 'utf8');
           assert.equal(savedText, captured.pageText + '\n');
