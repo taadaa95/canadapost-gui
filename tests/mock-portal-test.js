@@ -8,7 +8,7 @@ const path = require('node:path');
 const db = require('../lib/claim-database');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const worker = require('../scripts/submit-claims');
-const { createMockPortal, SCENARIOS } = require('../mock-portal/server');
+const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES } = require('../mock-portal/server');
 
 const TEST_TIMEOUT_MS = 120000;
 const CLEANUP_TIMEOUT_MS = 10000;
@@ -146,6 +146,91 @@ async function testSectionScope(page, origin) {
   }
 }
 
+// In its own bounded browser group so the previous 27-case group's watchdog
+// and all original cases remain unchanged.
+async function testPeerScopes(page, origin) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-peer-scope-'));
+  const file = path.join(temp, 'app.sqlite');
+  const failures = [];
+  const cases = [
+    ...PEER_SCOPE_CASES.map(peer => ({ scenario: peer.scenario, peer, expected: 'unknown', code: 'AMBIGUOUS_RESULT' })),
+    ...PENDING_SCOPE_CASES.map(scenario => ({
+      scenario, expected: scenario === 'peer-pending-plain-delayed' ? 'submitted' : 'unknown',
+      code: ['peer-pending-no-role', 'peer-pending-plain-card'].includes(scenario) ? 'UNKNOWN_RESULT'
+        : scenario === 'peer-pending-plain-delayed' ? '' : 'AMBIGUOUS_RESULT'
+    }))
+  ];
+  try {
+    for (const [index, item] of cases.entries()) {
+      const { scenario, peer, expected, code } = item;
+      const pin = `SYNTHETIC-PEER-${index}`;
+      await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
+      const baseline = await worker.collectOutcomeText(page);
+      assert.doesNotMatch(baseline, /CP-(1234567|777777|888888)/, scenario);
+      const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+      let captured;
+      const result = await lifecycle.runFinalSubmission({
+        click: mark => worker.clickCreateTicket(page, mark),
+        markPending: () => db.markFinalActionPending(file, id),
+        capture: async dispatch => {
+          assert.strictEqual(dispatch.actionFrame, page.mainFrame(), scenario);
+          captured = await worker.waitForClaimOutcome(page, 3500, pin, index + 1, temp, { ...dispatch.actionBaseline, priorText: baseline }, dispatch.actionFrame);
+          return captured;
+        },
+        persist: outcome => db.completeClaimAttempt(file, id, outcome)
+      });
+      const artifacts = await worker.saveOptionalClaimArtifacts(page, temp, 'claim-review', index + 1, captured.pageText);
+      db.completeClaimAttempt(file, id, { ...result, ...artifacts });
+      const stored = db.latestAttemptState(file, pin);
+      const feedback = [];
+      worker.emitPersistedClaimResult(stored, { row: index + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
+      const retry = db.canAutomaticallyAttempt(file, pin).allowed;
+      const needsAttention = db.listClaimHistory(file).find(row => row.trackingNumber === pin).needsAttention;
+      process.stdout.write(`[peer-scope] ${scenario} ${JSON.stringify({ status: stored.status, ticket: stored.confirmation_number, captureCode: captured.errorCode || '', retry, needsAttention, feedback: feedback[0].status })}\n`);
+      try {
+        if (peer) {
+          const sections = page.locator('main > section');
+          const headings = await sections.locator('h2').allTextContents();
+          assert.deepStrictEqual(headings, peer.order === 'current-first'
+            ? [peer.currentHeading, peer.otherHeading] : [peer.otherHeading, peer.currentHeading], scenario);
+          const current = sections.nth(peer.order === 'current-first' ? 0 : 1);
+          const other = sections.nth(peer.order === 'current-first' ? 1 : 0);
+          assert.equal(await current.locator('[role="status"]').count(), ['current', 'both'].includes(peer.role) ? 1 : 0, scenario);
+          assert.equal(await other.locator('[role="status"]').count(), ['other', 'both'].includes(peer.role) ? 1 : 0, scenario);
+          if (peer.outcome === 'success') assert.match(captured.pageText, /CP-777777/, scenario);
+          if (peer.outcome === 'rejection') assert.match(captured.pageText, /not eligible|pas admissible/, scenario);
+          if (peer.outcome === 'duplicate') assert.match(captured.pageText, /already exists/, scenario);
+        } else {
+          assert.equal(await page.locator('main > #pending').count(), 1, scenario);
+          assert.equal(await page.locator('#pending[role="status"]').count(), 0, scenario);
+          assert.equal(await page.locator('#old[role="status"]').count(), scenario === 'peer-pending-plain-card' ? 0 : 1, scenario);
+          if (code === 'UNKNOWN_RESULT') assert.match(captured.pageText, /Processing your request/, scenario);
+          else assert.match(captured.pageText, /CP-777777/, scenario);
+        }
+        assert.match(captured.pageText, scenario === 'peer-pending-competing-update' ? /CP-888888/ : /CP-1234567/, scenario);
+        assert.ok(stored.text_path, scenario);
+        assert.equal(fs.readFileSync(stored.text_path, 'utf8'), captured.pageText + '\n', scenario);
+        assert.equal(result.status, expected, scenario);
+        assert.equal(stored.status, expected, scenario);
+        assert.equal(stored.confirmation_number, expected === 'submitted' ? 'CP-777777' : '', scenario);
+        assert.equal(captured.errorCode || '', code, scenario);
+        assert.equal(retry, false, scenario);
+        assert.equal(needsAttention, expected === 'unknown', scenario);
+        assert.equal(feedback[0].status, expected, scenario);
+        if (expected === 'unknown') {
+          assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario);
+          assert.equal(feedback[0].type, 'claim_error', scenario);
+        } else assert.equal(feedback[0].type, 'claim_submitted', scenario);
+      } catch (error) {
+        failures.push(`${scenario}: ${error.message}`);
+      }
+    }
+    assert.equal(failures.length, 0, failures.join('\n'));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 async function runMockPortalTests(sectionScope) {
   const watchdog = setTimeout(() => {
     process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
@@ -159,7 +244,9 @@ async function runMockPortalTests(sectionScope) {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
-    if (sectionScope) {
+    if (sectionScope === 'peer') {
+      await testPeerScopes(page, origin);
+    } else if (sectionScope) {
       await testSectionScope(page, origin);
     } else {
     for (const required of ['changed-selector', 'missing-stage', 'redirect', 'verification-required', 'text-verification', 'duplicate', 'rejection', 'timeout', 'uncertain-confirmation']) assert.ok(SCENARIOS.includes(required));
@@ -251,15 +338,18 @@ async function runMockPortalTests(sectionScope) {
     const failedCleanup = cleanup.find(result => result.status === 'rejected');
     if (failedCleanup) throw failedCleanup.reason;
   }
-  process.stdout.write(sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
+  process.stdout.write(sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
   } finally {
     clearTimeout(watchdog);
   }
 }
 
 (async () => {
-  if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
-  await runMockPortalTests(true);
+  if (!process.argv.includes('--peer-scope')) {
+    if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
+    await runMockPortalTests(true);
+  }
+  if (!process.argv.includes('--section-scope')) await runMockPortalTests('peer');
 })().catch(error => {
   process.stderr.write(`${error.stack || error.message}\n`);
   process.exit(1);

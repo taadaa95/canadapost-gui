@@ -10,6 +10,26 @@ const NESTED_SCOPE_SCENARIOS = Object.freeze([
   'scope-live-conflict', 'scope-live-secondary-error', 'scope-live-pending', 'scope-live-nested-card'
 ]);
 
+// Role placement and section order are independent test dimensions. The
+// heading text is intentionally not a classifier keyword contract.
+const PEER_HEADINGS = [
+  ['submission', 'Submission result', 'Other requests'],
+  ['decision', 'Decision', 'More items'],
+  ['fr', 'Résultat de la soumission', 'Autres demandes']
+];
+const PEER_SCOPE_CASES = Object.freeze([
+  ...PEER_HEADINGS.flatMap(([language, currentHeading, otherHeading]) =>
+    ['current-first', 'other-first'].flatMap(order => ['success', 'rejection'].map(outcome =>
+      ({ language, currentHeading, otherHeading, order, outcome, role: 'other' })))),
+  ...['success', 'rejection', 'duplicate'].flatMap(outcome =>
+    ['current', 'none', 'both', ...(outcome === 'duplicate' ? ['other'] : [])].map(role =>
+      ({ language: 'submission', currentHeading: 'Submission result', otherHeading: 'Other requests', order: 'current-first', outcome, role })))
+].map(item => Object.freeze({ ...item, scenario: `peer-${item.language}-${item.order}-${item.outcome}-${item.role}` })));
+const PENDING_SCOPE_CASES = Object.freeze([
+  'peer-pending-no-role', 'peer-pending-plain-card', 'peer-pending-ambiguous-update',
+  'peer-pending-competing-update', 'peer-pending-plain-delayed'
+]);
+
 const SCENARIOS = Object.freeze([
   'success', 'invalid-credentials', 'cookie-banner', 'verification-required',
   'text-verification',
@@ -27,7 +47,7 @@ const SCENARIOS = Object.freeze([
   'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
   'scope-conflict', 'scope-insufficient', 'scope-unscoped', 'scope-ambiguous-unscoped',
-  ...NESTED_SCOPE_SCENARIOS
+  ...NESTED_SCOPE_SCENARIOS, ...PEER_SCOPE_CASES.map(item => item.scenario), ...PENDING_SCOPE_CASES
 ]);
 
 function escapeHtml(value) {
@@ -114,6 +134,34 @@ function claimHtml(url, scenario) {
   };
   if (scenario === 'delayed-submit') {
     return page('Processing', '<p id="result">Processing your request…</p>', `setTimeout(()=>{document.getElementById('result').textContent='Your request was submitted. Confirmation number: QA-DELAY-123';},1200);`);
+  }
+  const peer = PEER_SCOPE_CASES.find(item => item.scenario === scenario);
+  if (peer) {
+    const fr = peer.language === 'fr';
+    const current = peer.outcome === 'success'
+      ? (fr ? 'Votre demande a été soumise. Numéro de confirmation : CP-777777' : 'Your ticket was created. Ticket number: CP-777777')
+      : peer.outcome === 'rejection' ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : outcomes.ineligible)
+        : outcomes.duplicate;
+    const old = fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567'
+      : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
+    const currentSection = `<section><h2>${peer.currentHeading}</h2><p${['current', 'both'].includes(peer.role) ? ' role="status"' : ''}>${current}</p></section>`;
+    const otherSection = `<section><h2>${peer.otherHeading}</h2><div${['other', 'both'].includes(peer.role) ? ' role="status"' : ''}><p>${old}</p></div></section>`;
+    const body = peer.order === 'current-first' ? currentSection + otherSection : otherSection + currentSection;
+    return `<!doctype html><html lang="${fr ? 'fr' : 'en'}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body><main>${body}</main></body></html>`;
+  }
+  if (PENDING_SCOPE_CASES.includes(scenario)) {
+    const plainCard = scenario === 'peer-pending-plain-card';
+    const delayed = ['peer-pending-ambiguous-update', 'peer-pending-competing-update', 'peer-pending-plain-delayed'].includes(scenario);
+    const card = `<div id="old"${plainCard ? '' : ' role="status"'}><p>Your request was submitted.</p><p>Confirmation number: CP-1234567</p></div>`;
+    const secondary = plainCard ? card : `<section><h2>Other requests</h2>${card}</section>`;
+    const newText = scenario === 'peer-pending-ambiguous-update'
+      ? 'Your ticket was created. Ticket number: CP-777777. We couldn’t submit your claim.'
+      : 'Your ticket was created. Ticket number: CP-777777';
+    const competing = scenario === 'peer-pending-competing-update'
+      ? ";document.getElementById('old').innerHTML='<p>Your request was submitted. Confirmation number: CP-888888</p>'" : '';
+    const script = delayed
+      ? `<script>setTimeout(()=>{document.getElementById('pending').textContent=${JSON.stringify(newText)}${competing}},1500);</script>` : '';
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body><main><p id="pending">Processing your request…</p>${secondary}</main>${script}</body></html>`;
   }
   if (NESTED_SCOPE_SCENARIOS.includes(scenario)) {
     const heading = {
@@ -295,7 +343,7 @@ function createMockPortal({ host = '127.0.0.1', port = 0, defaultScenario = 'suc
   };
 }
 
-module.exports = { SCENARIOS, createMockPortal };
+module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES };
 
 if (require.main === module) {
   const portal = createMockPortal({ port: Number(process.env.MOCK_PORTAL_PORT || 0) });
