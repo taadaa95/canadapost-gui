@@ -47,6 +47,7 @@ function candidate(database, pin, fields = {}) {
 function testOutcomes() {
   const statuses = [
     ['Processing your request…\n\nClaim history\n\nYour request was submitted.\nConfirmation number: CP-1234567', undefined],
+    ['Processing your request…\n\nClaim history (1)\n\nYour request was submitted.\nConfirmation number: CP-1234567', undefined],
     ['Processing your request…\n\nHistorique\n\nVotre demande a été soumise.\nNuméro de confirmation : CP-1234567', undefined],
     ['Thank you. Service ticket number: CP-1234567.\n\nWe couldn’t submit your claim.', 'unknown'],
     ['Your ticket number CP-1234567 is invalid.', 'unknown'],
@@ -86,6 +87,18 @@ function testOutcomes() {
     ['Cet envoi n’est pas admissible à un remboursement.', 'rejected']
   ];
   for (const [message, expected] of statuses) assert.equal(classifyClaimOutcome(message)?.status, expected, message);
+  // Structured capture: count decorations and subordinate headings must not
+  // erase a historical section; an unrecognized secondary result may not
+  // establish success when the main action is still processing.
+  const processing = { text: 'Processing your request…', labels: [], primary: true, scopeId: 1 };
+  const historical = { text: 'Your request was submitted. Confirmation number: CP-1234567', labels: ['Claim history (1)', 'December'], primary: false, scopeId: 2 };
+  const current = { text: 'Your ticket was created. Ticket number: CP-777777', labels: [], primary: true, scopeId: 3 };
+  assert.equal(classifyClaimOutcome({ regions: [processing, historical] }), null);
+  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Other requests'] }] }), null);
+  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Historique 1', 'Décembre'] }, current] }).confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Other requests'] }, current] }).status, 'unknown');
+  assert.equal(classifyClaimOutcome({ regions: [{ ...current, primary: false }] }).confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome({ regions: [{ ...processing, primary: false }, { ...historical, labels: ['Other requests'] }] }), null);
   assert.equal(extractConfirmationNumber('Ticket number pending'), '');
   assert.equal(extractConfirmationNumber('Reference Number 1 4437985733418118'), '');
 }

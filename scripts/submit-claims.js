@@ -1931,59 +1931,80 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
         visible.set(element, value);
         return value;
       }
-      const walker = document.createTreeWalker(document.body, document.defaultView.NodeFilter.SHOW_TEXT);
       const parts = [];
       const regions = [];
-      // Associate each rendered text node with all enclosing section labels.
-      // Use the nearest preceding heading at each level, so sibling cards
-      // within a larger container cannot lend their heading to each other.
       const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
-      function context(element) {
-        const labels = [];
-        let ancillary = false;
-        for (let child = element, parent = element; parent; child = parent, parent = parent.parentElement) {
-          if (parent.matches('aside,nav,footer,[role="complementary"],[role="navigation"],[role="contentinfo"],[role="banner"]') ||
-              (parent.matches('header') && !parent.closest('main,article,section'))) ancillary = true;
-          const label = parent.getAttribute('aria-label');
-          if (label) labels.push(label);
-          for (const id of (parent.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
-            const labelled = document.getElementById(id);
-            if (labelled && isVisible(labelled)) labels.push(labelled.innerText);
-          }
-          let heading = null;
-          for (const sibling of parent.children) {
-            const candidate = sibling.matches(headingSelector) ? sibling : sibling.matches('header') ? sibling.querySelector(headingSelector) : null;
-            if (candidate && isVisible(candidate)) heading = candidate;
-            if (sibling === child) break;
-          }
-          if (heading) labels.push(heading.innerText);
-        }
-        return { labels, ancillary };
-      }
+      const landmarkSelector = 'main,article,section,aside,nav,footer,[role="main"],[role="region"],[role="complementary"],[role="navigation"],[role="contentinfo"],[role="banner"]';
+      const resultSelector = '[role="status"],[role="alert"],[role="dialog"]';
+      const scopeIds = new WeakMap();
+      let nextScope = 0;
       let lastRegion = null;
       let lastBlock = null;
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        if (!node.textContent.trim() || !isVisible(node.parentElement)) continue;
+
+      function captureText(node, labels, ancillary) {
+        if (!node.textContent.trim()) return;
         const range = document.createRange();
         range.selectNodeContents(node);
-        if ([...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) {
-          const explicitRegion = node.parentElement.closest('[role="status"], [role="alert"], [role="dialog"]');
-          const region = explicitRegion || node.parentElement.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
-          const block = node.parentElement.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
-          const scope = context(node.parentElement);
-          const text = node.textContent.replace(/\s+/g, ' ').trim();
-          const previous = regions[regions.length - 1];
-          const changed = !previous || region !== lastRegion || previous.ancillary !== scope.ancillary ||
-            JSON.stringify(previous.labels) !== JSON.stringify(scope.labels);
-          if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
-          parts.push(text);
-          if (changed) regions.push({ ...scope, text });
-          else previous.text += (block !== lastBlock ? '\n' : ' ') + text;
-          lastRegion = region;
-          lastBlock = block;
+        if (![...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) return;
+        const element = node.parentElement;
+        const explicitRegion = element.closest(resultSelector);
+        const region = explicitRegion || element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
+        const block = element.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
+        const semanticScope = explicitRegion || element.closest(landmarkSelector) || document.body;
+        if (!scopeIds.has(semanticScope)) scopeIds.set(semanticScope, ++nextScope);
+        const scopeId = scopeIds.get(semanticScope);
+        const primary = Boolean(explicitRegion || element.closest('main,[role="main"]'));
+        const text = node.textContent.replace(/\s+/g, ' ').trim();
+        const previous = regions[regions.length - 1];
+        const changed = !previous || region !== lastRegion || previous.ancillary !== ancillary ||
+          previous.primary !== primary || previous.scopeId !== scopeId || JSON.stringify(previous.labels) !== JSON.stringify(labels);
+        if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
+        parts.push(text);
+        if (changed) regions.push({ labels, ancillary, primary, scopeId, text });
+        else previous.text += (block !== lastBlock ? '\n' : ' ') + text;
+        lastRegion = region;
+        lastBlock = block;
+      }
+
+      // Maintain an outline in each semantic section. Neutral layout wrappers
+      // share their parent's outline, so wrapping a heading in any number of
+      // divs cannot erase it. Independent sections get their own outline and
+      // inherit only the enclosing section context, never a preceding section's
+      // headings. Higher-level headings survive subordinate headings.
+      function visit(element, inheritedLabels, outline, inheritedAncillary) {
+        if (!isVisible(element)) return;
+        const heading = element.matches(headingSelector);
+        const role = element.getAttribute('role') || '';
+        const ancillary = inheritedAncillary ||
+          element.matches('aside,nav,footer,[role="complementary"],[role="navigation"],[role="contentinfo"],[role="banner"]') ||
+          (element.matches('header') && !element.closest('main,article,section'));
+        const layout = element.matches('body,div,span,header') &&
+          (!role || role === 'none' || role === 'presentation') &&
+          !(ancillary && !inheritedAncillary);
+        // Non-layout elements, including regions and live-result containers,
+        // are boundaries. Their internal headings cannot leak to siblings.
+        const boundary = !heading && !layout;
+        const activeOutline = boundary ? [] : outline;
+        const labels = boundary ? [...inheritedLabels, ...outline.map(entry => entry.label)] : [...inheritedLabels];
+        const label = element.getAttribute('aria-label');
+        if (label) labels.push(label);
+        for (const id of (element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+          const labelled = document.getElementById(id);
+          if (labelled && isVisible(labelled)) labels.push(labelled.innerText);
+        }
+        if (heading) {
+          const level = Number(element.getAttribute('aria-level')) || Number(element.tagName.match(/^H([1-6])$/)?.[1]) || 2;
+          while (activeOutline.length && activeOutline.at(-1).level >= level) activeOutline.pop();
+          activeOutline.push({ level, label: element.innerText });
+        }
+        for (const child of element.childNodes) {
+          if (child.nodeType === document.defaultView.Node.ELEMENT_NODE) visit(child, labels, activeOutline, ancillary);
+          else if (child.nodeType === document.defaultView.Node.TEXT_NODE) {
+            captureText(child, [...labels, ...activeOutline.map(entry => entry.label)], ancillary);
+          }
         }
       }
+      visit(document.body, [], [], false);
       return { text: parts.join(''), regions };
     }).catch(() => null);
     if (!capture) continue;

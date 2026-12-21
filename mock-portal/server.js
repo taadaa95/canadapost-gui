@@ -19,7 +19,7 @@ const SCENARIOS = Object.freeze([
   'split-error-alert', 'split-error-plain', 'history-frame', 'history-current-conflict', 'split-duplicate', 'split-rejection',
   'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
-  'scope-conflict', 'scope-insufficient'
+  'scope-conflict', 'scope-insufficient', 'scope-unrecognised', 'scope-unscoped', 'scope-ambiguous-unscoped'
 ]);
 
 function escapeHtml(value) {
@@ -113,14 +113,19 @@ function claimHtml(url, scenario) {
       : scenario === 'scope-rejection' ? outcomes.ineligible
         : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567'
           : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
-    const heading = `<h2>${fr ? 'Historique' : 'Claim history'}${scenario === 'scope-count' ? ' <span class="count">(1)</span>' : ''}</h2>`;
+    const heading = `<h2>${fr ? 'Historique' : ['scope-unrecognised', 'scope-ambiguous-unscoped'].includes(scenario) ? 'Other requests' : 'Claim history'}${scenario === 'scope-count' ? ' <span class="count">(1)</span>' : ''}</h2>`;
     const title = ['scope-direct', 'scope-month', 'scope-count'].includes(scenario) ? heading
       : `<div class="section-title">${fr ? '<div>' + heading + '</div>' : heading}</div>`;
-    const card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
+    let card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
     const current = '<section role="status"><p>Your ticket was created.</p><p>Ticket number: CP-777777</p></section>';
     let result = '<main>Processing your request…</main>';
     let neighboring = '';
     if (scenario === 'scope-neighbor') neighboring = `<section><h2>Submission result</h2>${current}</section>`;
+    if (scenario === 'scope-unscoped') {
+      result = '<div><p>Your ticket was created.</p><p>Ticket number: CP-777777</p></div>';
+      card = '';
+    }
+    if (scenario === 'scope-ambiguous-unscoped') result = '<section><p>Processing your request…</p></section>';
     if (scenario === 'scope-current-duplicate') result = `<main><section role="status"><p>${outcomes.duplicate}</p></section></main>`;
     if (scenario === 'scope-current-rejection') result = `<main><section role="status"><p>${outcomes.ineligible}</p></section></main>`;
     if (scenario === 'scope-conflict') result = `<main>${current}<p role="alert">We couldn’t submit your claim.</p></main>`;
