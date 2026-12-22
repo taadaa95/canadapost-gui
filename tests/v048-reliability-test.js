@@ -90,36 +90,70 @@ function testOutcomes() {
   // Structured capture: count decorations and subordinate headings must not
   // erase a historical section; an unrecognized secondary result may not
   // establish success when the main action is still processing.
-  const processing = { text: 'Processing your request…', labels: [], primary: true, scopeId: 1 };
-  const historical = { text: 'Your request was submitted. Confirmation number: CP-1234567', labels: ['Claim history (1)', 'December'], primary: false, scopeId: 2 };
-  const current = { text: 'Your ticket was created. Ticket number: CP-777777', labels: [], primary: true, scopeId: 3 };
-  assert.equal(classifyClaimOutcome({ regions: [processing, historical] }), null);
-  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Other requests'] }] }), null);
-  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Historique 1', 'Décembre'] }, current] }).confirmationNumber, 'CP-777777');
-  assert.equal(classifyClaimOutcome({ regions: [processing, { ...historical, labels: ['Other requests'] }, current] }).status, 'unknown');
-  assert.equal(classifyClaimOutcome({ regions: [{ ...current, primary: false }] }).confirmationNumber, 'CP-777777');
-  assert.equal(classifyClaimOutcome({ regions: [{ ...processing, primary: false }, { ...historical, labels: ['Other requests'] }] }), null);
-  // An explicitly live result has stronger structural association to this
-  // action than an independently scoped, unlabelled secondary card. A plain
-  // current-looking assertion alone cannot override ambiguous siblings.
-  const secondary = { ...historical, labels: ['Other requests'] };
-  const live = { ...current, live: true };
+  const processing = { text: 'Processing your request…', labels: [], primary: true, scopeId: 1, sectionId: 1, regionId: 10,
+    blocks: [{ id: 11, text: 'Processing your request…' }] };
+  const historical = { text: 'Your request was submitted. Confirmation number: CP-1234567', labels: ['Claim history (1)', 'December'], primary: false, scopeId: 2, sectionId: 2, regionId: 20,
+    blocks: [{ id: 21, text: 'Your request was submitted. Confirmation number: CP-1234567' }] };
+  const current = { text: 'Your ticket was created. Ticket number: CP-777777', labels: [], primary: true, scopeId: 3, sectionId: 3, regionId: 30,
+    blocks: [{ id: 31, text: 'Your ticket was created. Ticket number: CP-777777' }] };
+  const live = { ...current, live: true, standaloneLive: true };
   const evidence = (...regions) => ({ regions });
-  assert.equal(classifyClaimOutcome(evidence(processing, secondary, live))?.confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome(evidence(processing, historical)), null);
+  assert.equal(classifyClaimOutcome(evidence(processing, { ...historical, labels: ['Other requests'] })), null);
+  assert.equal(classifyClaimOutcome(evidence(processing, { ...historical, labels: ['Historique 1', 'Décembre'] }, live)).confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome(evidence({ ...historical, labels: ['Other requests'] }, current)).status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence({ ...current, primary: false })).confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome(evidence({ ...processing, primary: false }, { ...historical, labels: ['Other requests'] })), null);
+  // The previous standalone-live assertion is now tested with a real
+  // same-node pending transition; role alone must not resolve the conflict.
+  const secondary = { ...historical, labels: ['Other requests'] };
+  const tracked = (...regions) => ({ generation: 1, regions });
+  const processingLive = { ...processing, live: true };
+  const linked = { ...processingLive, text: current.text, blocks: [{ id: 11, text: current.text }] };
+  assert.equal(classifyClaimOutcome(evidence(secondary, live)).status, 'unknown');
+  assert.equal(classifyClaimOutcome(tracked(linked, secondary), tracked(processingLive, secondary))?.confirmationNumber, 'CP-777777');
   for (const text of ['An inquiry or refund request already exists for this tracking number.', 'This package is not eligible for a late-delivery refund.']) {
-    assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, text })), null);
-    assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, text }, live))?.confirmationNumber, 'CP-777777');
+    const card = { ...secondary, text, blocks: [{ id: 21, text }] };
+    assert.equal(classifyClaimOutcome(evidence(processing, card)), null);
+    assert.equal(classifyClaimOutcome(evidence(card, live))?.status, 'unknown');
+    assert.equal(classifyClaimOutcome(tracked(linked, card), tracked(processingLive, card))?.confirmationNumber, 'CP-777777');
   }
   for (const label of ['Demandes précédentes', 'Réclamations précédentes', 'Claim history1']) {
     const historicalLive = { ...historical, labels: [label], primary: true, live: true };
     assert.equal(classifyClaimOutcome(evidence(processing, historicalLive)), null, label);
     assert.equal(classifyClaimOutcome(evidence(processing, historicalLive, live))?.confirmationNumber, 'CP-777777', label);
   }
-  assert.equal(classifyClaimOutcome(evidence(processing, { ...secondary, primary: true, live: true }, live))?.status, 'unknown');
-  assert.equal(classifyClaimOutcome(evidence({ ...processing, live: true }, { ...secondary, primary: true, live: true })), null);
-  const error = { ...secondary, text: 'We couldn’t submit your claim.', labels: [] };
+  assert.equal(classifyClaimOutcome(evidence({ ...secondary, primary: true, live: true }, live))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence(processingLive, { ...secondary, primary: true, live: true })), null);
+  const errorText = 'We couldn’t submit your claim.';
+  const error = { ...secondary, text: errorText, labels: [], blocks: [{ id: 21, text: errorText }] };
   assert.equal(classifyClaimOutcome(evidence(processing, live, error))?.status, 'unknown');
   assert.equal(classifyClaimOutcome(evidence(processing, live, { ...error, primary: true, live: true }))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(tracked(linked, error), tracked(processingLive, error))?.status, 'unknown');
+  const changedText = secondary.text.replace('CP-1234567', 'CP-888888');
+  const changedCard = { ...secondary, text: changedText, blocks: [{ id: 21, text: changedText }] };
+  assert.equal(classifyClaimOutcome(tracked(linked, changedCard), tracked(processingLive, secondary))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome({ ...tracked(linked, secondary), generation: 2 }, tracked(processingLive, secondary))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(tracked({ ...linked, blocks: [{ id: 99, text: current.text }] }, secondary), tracked(processingLive, secondary))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(tracked({ ...linked, sectionId: 99 }, secondary), tracked(processingLive, secondary))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(tracked({ ...secondary, primary: true, live: true }), tracked(processingLive, { ...secondary, primary: true, live: true })), null);
+  // A role on either peer must not discard the competing section's
+  // confirmation, rejection, or duplicate assertion.
+  const peerCurrent = { ...current, primary: false, live: false, regionId: 30, sectionId: 3, blocks: [{ id: 31, text: current.text }] };
+  const peerOld = { ...secondary, primary: true, live: true, scopeId: 4, regionId: 40, sectionId: 2, blocks: [{ id: 41, text: secondary.text }] };
+  const peerTexts = [current.text, 'This package is not eligible for a late-delivery refund.', 'An inquiry or refund request already exists for this tracking number.'];
+  for (const text of peerTexts) {
+    for (const currentRole of [false, true]) {
+      for (const otherRole of [false, true]) {
+        const a = { ...peerCurrent, primary: currentRole, live: currentRole, text, blocks: [{ id: 31, text }] };
+        const b = { ...peerOld, primary: otherRole, live: otherRole };
+        for (const order of [[a, b], [b, a]]) assert.equal(classifyClaimOutcome(evidence(...order))?.status, 'unknown');
+      }
+    }
+  }
+  assert.equal(classifyClaimOutcome(evidence(processing, peerOld)), null);
+  assert.equal(classifyClaimOutcome(evidence(processing, { ...peerOld, standaloneLive: true })), null);
+  assert.equal(classifyClaimOutcome(tracked(linked, { ...secondary, blocks: [{ id: 98, text: secondary.text }] }), tracked(processingLive, secondary))?.status, 'unknown');
   assert.equal(extractConfirmationNumber('Ticket number pending'), '');
   assert.equal(extractConfirmationNumber('Reference Number 1 4437985733418118'), '');
 }

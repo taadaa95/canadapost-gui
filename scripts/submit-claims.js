@@ -12,7 +12,7 @@ const { Step3Diagnostics, sanitizeUrl } = require('../lib/step3/diagnostics');
 const { isAllowedCanadaPostUrl, portalUrl } = require('../lib/origin-policy');
 const { faultPoint } = require('../lib/fault-injection');
 const { assertBuiltInBrowserMode, waitForExactPageTarget } = require('../lib/step3/browser-handshake');
-const { normalizeTicketId, confirmationNumbers, extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
+const { normalizeTicketId, confirmationNumbers, extractConfirmationNumber, classifyAutomationFailure, classifyClaimOutcome, hasPendingOutcome, summarizeClaimResults } = require('../lib/step3/outcome');
 const { isFinalSubmissionLabel } = require('../lib/step3/form');
 const { automationError } = require('../lib/step3/safety');
 const lifecycle = require('../lib/step3/submission-lifecycle');
@@ -1904,9 +1904,10 @@ async function collectVisibleText(page) {
   return oneLine(chunks.filter(Boolean).join(' '));
 }
 
-async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
+async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), tracking = null) {
   const chunks = [];
   const regions = [];
+  let generation = null;
   for (const frame of page.frames()) {
     if (frame !== page.mainFrame()) {
       const element = await frame.frameElement().catch(() => null);
@@ -1918,7 +1919,7 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
         return true;
       }).catch(() => false))) continue;
     }
-    const capture = await frame.evaluate(() => {
+    const captureDocument = state => {
       const visible = new WeakMap();
       function isVisible(element) {
         if (!element) return true;
@@ -1936,8 +1937,14 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
       const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
       const landmarkSelector = 'main,article,section,aside,nav,footer,[role="main"],[role="region"],[role="complementary"],[role="navigation"],[role="contentinfo"],[role="banner"]';
       const resultSelector = '[role="status"],[role="alert"],[role="dialog"]';
-      const scopeIds = new WeakMap();
-      let nextScope = 0;
+      // A per-polling-session handle owns this WeakMap inside the action
+      // document. No DOM attributes or page globals are modified. IDs are
+      // stable only within that document/handle, never across navigation.
+      const identity = state || { ids: new WeakMap(), nextId: 0 };
+      function elementId(element) {
+        if (!identity.ids.has(element)) identity.ids.set(element, ++identity.nextId);
+        return identity.ids.get(element);
+      }
       let lastRegion = null;
       let lastBlock = null;
 
@@ -1953,17 +1960,31 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
         const live = semanticScope.matches(resultSelector);
         const region = live ? semanticScope : element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
         const block = element.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
-        if (!scopeIds.has(semanticScope)) scopeIds.set(semanticScope, ++nextScope);
-        const scopeId = scopeIds.get(semanticScope);
+        const section = element.closest(landmarkSelector) || document.body;
+        const scopeId = elementId(semanticScope);
+        const sectionId = elementId(section);
+        const sectionParentId = elementId(section.parentElement?.closest(landmarkSelector) || document.body);
+        const regionId = elementId(region);
+        const blockId = elementId(block);
         const primary = live || semanticScope.matches('main,[role="main"]');
+        // A bare result section is different from a status inside another
+        // independently labelled card. Neither distinction erases conflicts.
+        const standaloneLive = live && section === semanticScope &&
+          !semanticScope.matches('main,[role="main"]') && !semanticScope.querySelector(headingSelector);
         const text = node.textContent.replace(/\s+/g, ' ').trim();
         const previous = regions[regions.length - 1];
         const changed = !previous || region !== lastRegion || previous.ancillary !== ancillary ||
-          previous.primary !== primary || previous.live !== live || previous.scopeId !== scopeId || JSON.stringify(previous.labels) !== JSON.stringify(labels);
+          previous.primary !== primary || previous.live !== live || previous.scopeId !== scopeId ||
+          previous.sectionId !== sectionId || previous.standaloneLive !== standaloneLive || JSON.stringify(previous.labels) !== JSON.stringify(labels);
         if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
         parts.push(text);
-        if (changed) regions.push({ labels, ancillary, primary, live, scopeId, text });
-        else previous.text += (block !== lastBlock ? '\n' : ' ') + text;
+        if (changed) regions.push({ labels, ancillary, primary, live, standaloneLive, scopeId, sectionId, sectionParentId, regionId, text, blocks: [{ id: blockId, text }] });
+        else {
+          previous.text += (block !== lastBlock ? '\n' : ' ') + text;
+          const previousBlock = previous.blocks[previous.blocks.length - 1];
+          if (previousBlock.id === blockId) previousBlock.text += ' ' + text;
+          else previous.blocks.push({ id: blockId, text });
+        }
         lastRegion = region;
         lastBlock = block;
       }
@@ -2008,7 +2029,26 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
       }
       visit(document.body, [], [], false);
       return { text: parts.join(''), regions };
-    }).catch(() => null);
+    };
+    let capture = null;
+    if (frame === actionFrame && tracking) {
+      // Navigation destroys the old execution context. Recreate once without
+      // carrying its identity into the new document; fail closed if unavailable.
+      for (let attempt = 0; attempt < 2 && !capture; attempt += 1) {
+        try {
+          if (!tracking.handle) {
+            tracking.handle = await frame.evaluateHandle(() => ({ ids: new WeakMap(), nextId: 0 }));
+            tracking.generation += 1;
+          }
+          capture = await frame.evaluate(captureDocument, tracking.handle);
+          generation = tracking.generation;
+        } catch (_) {
+          await tracking.handle?.dispose().catch(() => {});
+          tracking.handle = null;
+        }
+      }
+      if (!capture) capture = await frame.evaluate(captureDocument).catch(() => null);
+    } else capture = await frame.evaluate(captureDocument).catch(() => null);
     if (!capture) continue;
     if (capture.text) chunks.push(capture.text);
     // Evidence from unrelated frames remains in the review artifact, not in
@@ -2016,7 +2056,7 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame()) {
     // closed rather than accepting a result in an arbitrary sibling frame.
     if (frame === actionFrame) regions.push(...capture.regions);
   }
-  return { text: chunks.join('\n\n'), regions };
+  return { text: chunks.join('\n\n'), regions, generation };
 }
 
 async function collectOutcomeText(page) {
@@ -2029,74 +2069,82 @@ async function waitForClaimOutcome(claimPage, timeoutMs, trackingNumber, rowNumb
   let polls = 0;
   let lastProgressAt = 0;
   let lastFingerprint = '';
+  const tracking = { handle: null, generation: 0 };
+  let pendingEvidence = null;
   diag('warn', 'outcome', 'wait-started', { timeoutMs, url: sanitizeUrl(claimPage.url()) }, { critical: true });
 
-  while (Date.now() - startedAt < timeoutMs) {
-    polls += 1;
-    await claimPage.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
-    await acceptCookiesIfVisible(claimPage, { quiet: true });
+  try {
+    while (Date.now() - startedAt < timeoutMs) {
+      polls += 1;
+      await claimPage.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
+      await acceptCookiesIfVisible(claimPage, { quiet: true });
 
-    if (await isCaptchaPresent(claimPage)) {
-      await waitForCaptchaToClear(claimPage, trackingNumber, rowNumber, dataDir);
-      // Do not count manual CAPTCHA time against the Canada Post result timeout.
-      startedAt = Date.now();
-      continue;
+      if (await isCaptchaPresent(claimPage)) {
+        await waitForCaptchaToClear(claimPage, trackingNumber, rowNumber, dataDir);
+        // Do not count manual CAPTCHA time against the Canada Post result timeout.
+        startedAt = Date.now();
+        continue;
+      }
+
+      const evidence = await collectOutcomeEvidence(claimPage, actionFrame, tracking);
+      lastText = evidence.text;
+      if (pendingEvidence && evidence.generation !== null && pendingEvidence.generation !== evidence.generation) pendingEvidence = null;
+      if (!pendingEvidence && evidence.generation !== null && hasPendingOutcome(evidence)) pendingEvidence = evidence;
+
+      // Identical visible text or a previously visible outcome is not proof that
+      // this final action created a new ticket.
+      const candidate = pendingEvidence && evidence.generation === null ? null : classifyClaimOutcome(evidence, pendingEvidence);
+      const staleIdentifier = candidate?.confirmationNumber && confirmationNumbers([baselineText.text ?? baselineText, baselineText.priorText || ''].join('\n\n'), { includeContext: false }).some(value => normalizeTicketId(value) === normalizeTicketId(candidate.confirmationNumber));
+      const baseline = classifyClaimOutcome(baselineText);
+      const outcome = lastText !== (baselineText.text ?? baselineText) && candidate && !staleIdentifier && !(baseline &&
+        candidate.status === baseline.status &&
+        normalizeTicketId(candidate.confirmationNumber) === normalizeTicketId(baseline.confirmationNumber)) ? candidate : null;
+      if (outcome && outcome.errorCode !== 'CONFIRMATION_NUMBER_MISSING') {
+        diag(outcome.status === 'submitted' ? 'info' : 'warn', 'outcome', 'classified', {
+          status: outcome.status,
+          errorCode: outcome.errorCode || '',
+          confirmationNumberPresent: Boolean(outcome.confirmationNumber),
+          durationMs: Date.now() - startedAt,
+          polls,
+          url: sanitizeUrl(claimPage.url())
+        }, { critical: true });
+        return { ...outcome, pageText: lastText.slice(0, 4000) };
+      }
+
+      const fingerprint = `${sanitizeUrl(claimPage.url())}|${lastText.slice(0, 180)}`;
+      if (fingerprint !== lastFingerprint || Date.now() - lastProgressAt >= 5000) {
+        lastFingerprint = fingerprint;
+        lastProgressAt = Date.now();
+        diag('debug', 'outcome', 'wait-progress', {
+          elapsedMs: Date.now() - startedAt,
+          polls,
+          url: sanitizeUrl(claimPage.url()),
+          visibleTextLength: lastText.length,
+          visibleTextSample: lastText.slice(0, 500)
+        });
+      }
+
+      await claimPage.waitForTimeout(750);
     }
 
-    const evidence = await collectOutcomeEvidence(claimPage, actionFrame);
-    lastText = evidence.text;
-
-    // Identical visible text or a previously visible outcome is not proof that
-    // this final action created a new ticket.
-    const candidate = classifyClaimOutcome(evidence);
-    const staleIdentifier = candidate?.confirmationNumber && confirmationNumbers([baselineText.text ?? baselineText, baselineText.priorText || ''].join('\n\n'), { includeContext: false }).some(value => normalizeTicketId(value) === normalizeTicketId(candidate.confirmationNumber));
-    const baseline = classifyClaimOutcome(baselineText);
-    const outcome = lastText !== (baselineText.text ?? baselineText) && candidate && !staleIdentifier && !(baseline &&
-      candidate.status === baseline.status &&
-      normalizeTicketId(candidate.confirmationNumber) === normalizeTicketId(baseline.confirmationNumber)) ? candidate : null;
-    if (outcome && outcome.errorCode !== 'CONFIRMATION_NUMBER_MISSING') {
-      diag(outcome.status === 'submitted' ? 'info' : 'warn', 'outcome', 'classified', {
-        status: outcome.status,
-        errorCode: outcome.errorCode || '',
-        confirmationNumberPresent: Boolean(outcome.confirmationNumber),
-        durationMs: Date.now() - startedAt,
-        polls,
-        url: sanitizeUrl(claimPage.url())
-      }, { critical: true });
-      return { ...outcome, pageText: lastText.slice(0, 4000) };
-    }
-
-    const fingerprint = `${sanitizeUrl(claimPage.url())}|${lastText.slice(0, 180)}`;
-    if (fingerprint !== lastFingerprint || Date.now() - lastProgressAt >= 5000) {
-      lastFingerprint = fingerprint;
-      lastProgressAt = Date.now();
-      diag('debug', 'outcome', 'wait-progress', {
-        elapsedMs: Date.now() - startedAt,
-        polls,
-        url: sanitizeUrl(claimPage.url()),
-        visibleTextLength: lastText.length,
-        visibleTextSample: lastText.slice(0, 500)
-      });
-    }
-
-    await claimPage.waitForTimeout(750);
+    await diagnostics?.capturePageState(claimPage, 'outcome-timeout').catch(() => {});
+    diag('error', 'outcome', 'timeout', {
+      timeoutMs,
+      polls,
+      url: sanitizeUrl(claimPage.url()),
+      visibleTextLength: lastText.length,
+      visibleTextSample: lastText.slice(0, 1000)
+    }, { critical: true });
+    return {
+      status: 'unknown',
+      ok: false,
+      message: `No Canada Post confirmation or known rejection was detected within ${Math.round(timeoutMs / 1000)} seconds. This was not counted as submitted.`,
+      errorCode: 'UNKNOWN_RESULT',
+      pageText: lastText.slice(0, 4000)
+    };
+  } finally {
+    await tracking.handle?.dispose().catch(() => {});
   }
-
-  await diagnostics?.capturePageState(claimPage, 'outcome-timeout').catch(() => {});
-  diag('error', 'outcome', 'timeout', {
-    timeoutMs,
-    polls,
-    url: sanitizeUrl(claimPage.url()),
-    visibleTextLength: lastText.length,
-    visibleTextSample: lastText.slice(0, 1000)
-  }, { critical: true });
-  return {
-    status: 'unknown',
-    ok: false,
-    message: `No Canada Post confirmation or known rejection was detected within ${Math.round(timeoutMs / 1000)} seconds. This was not counted as submitted.`,
-    errorCode: 'UNKNOWN_RESULT',
-    pageText: lastText.slice(0, 4000)
-  };
 }
 
 async function saveClaimArtifacts(claimPage, dataDir, prefix, rowNumber, pageText = '', screenshotDelayMs = 0) {
