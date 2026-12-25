@@ -30,6 +30,50 @@ const PENDING_SCOPE_CASES = Object.freeze([
   'peer-pending-competing-update', 'peer-pending-plain-delayed'
 ]);
 
+// The action and secondary card are byte-for-byte identical across these
+// variants. Only the excluded content (and its presentation) differs.
+const ANCILLARY_CASES = Object.freeze(['en', 'fr'].flatMap(language =>
+  ['success', 'rejection', 'timeout'].flatMap(outcome =>
+    ['absent', 'visible', 'revealed'].map(ancillary => ({ language, outcome, ancillary }))))
+  .concat([
+    { language: 'en', outcome: 'timeout', ancillary: 'empty' },
+    { language: 'en', outcome: 'success', ancillary: 'footer' },
+    { language: 'fr', outcome: 'rejection', ancillary: 'duplicate' },
+    { language: 'fr', outcome: 'timeout', ancillary: 'rejection' }
+  ]).map(item => Object.freeze({ ...item, scenario: `ancillary-${item.language}-${item.outcome}-${item.ancillary}` })));
+const HISTORY_FREE_CASES = Object.freeze(['scope-neighbor', 'history-current', 'history-delayed']
+  .map(scenario => `${scenario}-no-history`));
+
+function ancillaryOutcomeHtml({ language, outcome, ancillary }) {
+  const fr = language === 'fr';
+  const pending = fr ? 'Traitement de votre demande…' : 'Processing your request…';
+  const old = fr ? 'Votre demande a été soumise. Numéro de confirmation : CP-1234567'
+    : 'Your request was submitted. Confirmation number: CP-1234567';
+  const current = outcome === 'success'
+    ? (fr ? 'Votre demande a été soumise. Numéro de confirmation : CP-777777' : 'Your ticket was created. Ticket number: CP-777777')
+    : outcome === 'rejection' ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : 'This package is not eligible for a late-delivery refund.') : '';
+  const historical = ancillary === 'duplicate' ? 'Une demande de remboursement existe déjà pour ce colis.'
+    : ancillary === 'rejection' ? 'Cet envoi n’est pas admissible à un remboursement.'
+      : old.replace('CP-1234567', 'CP-888888');
+  const historyTag = ancillary === 'footer' ? 'footer' : 'aside';
+  const history = ancillary === 'absent' ? '' : `<${historyTag} id="history"${ancillary === 'revealed' ? ' hidden' : ''}>${ancillary === 'empty' ? '' : `<h2>${fr ? 'Historique' : 'Claim history'}</h2><p>${historical}</p>`}</${historyTag}>`;
+  // The 1.5s update is also gated by two actual worker captures. The test
+  // acknowledges the first capture to reveal history, then the next capture
+  // proves the sidebar was visible before the current result may change.
+  return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body>
+    <main><p id="result">${pending}</p><section><h2>${fr ? 'Autres demandes' : 'Other requests'}</h2><section role="status"><p>${old}</p></section></section></main>${history}
+    <script>
+      let polls = 0, elapsed = false;
+      const update = () => { if (elapsed && polls >= 2 && ${JSON.stringify(Boolean(current))}) document.getElementById('result').textContent = ${JSON.stringify(current)}; };
+      window.acknowledgeOutcomePoll = () => {
+        polls++;
+        if (polls === 1 && ${JSON.stringify(ancillary === 'revealed')}) document.getElementById('history').hidden = false;
+        update();
+      };
+      setTimeout(() => { elapsed = true; update(); }, 1500);
+    </script></body></html>`;
+}
+
 const SCENARIOS = Object.freeze([
   'success', 'invalid-credentials', 'cookie-banner', 'verification-required',
   'text-verification',
@@ -47,7 +91,8 @@ const SCENARIOS = Object.freeze([
   'scope-direct', 'scope-wrapped', 'scope-delayed', 'scope-deep-fr', 'scope-count', 'scope-month',
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
   'scope-conflict', 'scope-insufficient', 'scope-unscoped', 'scope-ambiguous-unscoped',
-  ...NESTED_SCOPE_SCENARIOS, ...PEER_SCOPE_CASES.map(item => item.scenario), ...PENDING_SCOPE_CASES
+  ...NESTED_SCOPE_SCENARIOS, ...PEER_SCOPE_CASES.map(item => item.scenario), ...PENDING_SCOPE_CASES,
+  ...ANCILLARY_CASES.map(item => item.scenario), ...HISTORY_FREE_CASES
 ]);
 
 function escapeHtml(value) {
@@ -111,6 +156,10 @@ function claimHtml(url, scenario) {
     return page('Final review', '<button type="button">Create Ticket</button>' +
       (scenario === 'stale-confirmation' ? '<p>Previous ticket number: QA-12345</p>' : scenario === 'stale-case' ? '<p>Previous ticket number: cp-1234567</p>' : ''), script);
   }
+  const ancillary = ANCILLARY_CASES.find(item => item.scenario === scenario);
+  if (ancillary) return ancillaryOutcomeHtml(ancillary);
+  const noHistory = HISTORY_FREE_CASES.includes(scenario);
+  if (noHistory) scenario = scenario.replace(/-no-history$/, '');
   const outcomes = {
     success: 'Your request was submitted. Confirmation number: QA-12345',
     duplicate: 'An inquiry or refund request already exists for this tracking number.',
@@ -198,6 +247,7 @@ function claimHtml(url, scenario) {
     const title = ['scope-direct', 'scope-month', 'scope-count'].includes(scenario) ? heading
       : `<div class="section-title">${fr ? '<div>' + heading + '</div>' : heading}</div>`;
     let card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
+    if (noHistory) card = '';
     const current = '<section role="status"><p>Your ticket was created.</p><p>Ticket number: CP-777777</p></section>';
     let result = '<main>Processing your request…</main>';
     let neighboring = '';
@@ -224,7 +274,7 @@ function claimHtml(url, scenario) {
       : scenario.startsWith('history-rejection') ? (fr ? 'Cet envoi n’est pas admissible à un remboursement.' : outcomes.ineligible)
         : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567' : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
     const nested = !(['history-en', 'history-fr'].includes(scenario) || scenario.includes('-plain-'));
-    const card = `<aside><h2>${heading}</h2>${nested ? '<div>' : ''}<p>${history}</p>${nested ? '</div>' : ''}</aside>`;
+    const card = noHistory ? '' : `<aside><h2>${heading}</h2>${nested ? '<div>' : ''}<p>${history}</p>${nested ? '</div>' : ''}</aside>`;
     const current = '<section role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-777777</p></section>';
     if (scenario === 'history-delayed') return page('Processing', '<p>Processing your request…</p><div id="history"></div><div id="current"></div>',
       `setTimeout(()=>document.getElementById('history').innerHTML=${JSON.stringify(card)},100);setTimeout(()=>document.getElementById('current').innerHTML=${JSON.stringify(current)},1500);`);
@@ -343,7 +393,7 @@ function createMockPortal({ host = '127.0.0.1', port = 0, defaultScenario = 'suc
   };
 }
 
-module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES };
+module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES };
 
 if (require.main === module) {
   const portal = createMockPortal({ port: Number(process.env.MOCK_PORTAL_PORT || 0) });

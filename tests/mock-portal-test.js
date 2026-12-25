@@ -8,7 +8,7 @@ const path = require('node:path');
 const db = require('../lib/claim-database');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const worker = require('../scripts/submit-claims');
-const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES } = require('../mock-portal/server');
+const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES } = require('../mock-portal/server');
 
 const TEST_TIMEOUT_MS = 120000;
 const CLEANUP_TIMEOUT_MS = 10000;
@@ -231,6 +231,106 @@ async function testPeerScopes(page, origin) {
   }
 }
 
+// Exercise real browser captures, not a mock of the classifier. The only
+// synchronization is to acknowledge completed DOM captures to the local
+// fixture; the worker's polling, decision, timeouts and persistence are real.
+async function testAncillaryScopes(page, origin) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-ancillary-scope-'));
+  const file = path.join(temp, 'app.sqlite');
+  const failures = [];
+  const cases = [...ANCILLARY_CASES, ...HISTORY_FREE_CASES.map(scenario => ({ scenario, outcome: 'success', historyFree: true }))];
+  try {
+    for (const [index, item] of cases.entries()) {
+      const { scenario, outcome, ancillary, historyFree } = item;
+      const expected = { success: 'submitted', rejection: 'rejected', timeout: 'unknown' }[outcome];
+      const pin = `SYNTHETIC-ANCILLARY-${index}`;
+      await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
+      const baseline = await worker.collectOutcomeText(page);
+      assert.doesNotMatch(baseline, /CP-(1234567|777777|888888)/, scenario);
+      const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+      const polls = [];
+      let captured;
+      const result = await lifecycle.runFinalSubmission({
+        click: mark => worker.clickCreateTicket(page, mark),
+        markPending: () => db.markFinalActionPending(file, id),
+        capture: async dispatch => {
+          const frame = dispatch.actionFrame;
+          assert.strictEqual(frame, page.mainFrame(), scenario);
+          const evaluate = frame.evaluate.bind(frame);
+          const start = Date.now();
+          frame.evaluate = async (fn, arg) => {
+            const value = await evaluate(fn, arg);
+            if (value && Array.isArray(value.regions) && typeof value.text === 'string') {
+              polls.push({ ms: Date.now() - start, text: value.text });
+              if (!historyFree) await evaluate(() => window.acknowledgeOutcomePoll?.());
+            }
+            return value;
+          };
+          try {
+            captured = await worker.waitForClaimOutcome(page, 3500, pin, index + 1, temp, { ...dispatch.actionBaseline, priorText: baseline }, frame);
+            return captured;
+          } finally { frame.evaluate = evaluate; }
+        },
+        persist: outcome => db.completeClaimAttempt(file, id, outcome)
+      });
+      const artifacts = await worker.saveOptionalClaimArtifacts(page, temp, 'claim-review', index + 1, captured.pageText);
+      db.completeClaimAttempt(file, id, { ...result, ...artifacts });
+      const stored = db.latestAttemptState(file, pin);
+      const feedback = [];
+      worker.emitPersistedClaimResult(stored, { row: index + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
+      const retry = db.canAutomaticallyAttempt(file, pin).allowed;
+      const needsAttention = db.listClaimHistory(file).find(row => row.trackingNumber === pin).needsAttention;
+      const processing = /Processing your request|Traitement de votre demande/;
+      const historical = /CP-888888|Une demande de remboursement existe déjà|Cet envoi n’est pas admissible à un remboursement/;
+      process.stdout.write(`[ancillary-scope] ${scenario} ${JSON.stringify({ status: stored.status, ticket: stored.confirmation_number, captureCode: captured.errorCode || '', retry, needsAttention, feedback: feedback[0].status, polls: polls.map(p => ({ ms: p.ms, pending: processing.test(p.text), history: /CP-888888/.test(p.text), current: /CP-777777/.test(p.text) })) })}\n`);
+      try {
+        // Prove the intended fixture rendered. The current and old card are
+        // the same in every variant; only the aside/footer may change.
+        if (!historyFree) {
+          assert.equal(await page.locator('main > p#result').count(), 1, scenario);
+          assert.equal(await page.locator('main > section > h2').textContent(), item.language === 'fr' ? 'Autres demandes' : 'Other requests', scenario);
+          assert.match(await page.locator('main > section > section[role="status"] > p').textContent(), /CP-1234567/, scenario);
+          assert.equal(await page.locator('#history').count(), ancillary === 'absent' ? 0 : 1, scenario);
+          if (ancillary === 'footer') assert.equal(await page.locator('footer#history').count(), 1, scenario);
+          if (ancillary !== 'absent') assert.equal(await page.locator('#history').evaluate(node => node.hidden), false, scenario);
+          assert.ok(polls.length >= 2 && processing.test(polls[0].text) && processing.test(polls[1].text), scenario + ': two actual pending captures before any result change');
+          if (ancillary === 'revealed') {
+            assert.doesNotMatch(polls[0].text, /CP-888888/, scenario);
+            assert.match(polls[1].text, /CP-888888/, scenario + ': visible sidebar must be captured while pending');
+          }
+          if (['visible', 'revealed', 'footer'].includes(ancillary)) assert.match(captured.pageText, /CP-888888/, scenario);
+          if (['duplicate', 'rejection'].includes(ancillary)) assert.match(captured.pageText, historical, scenario);
+          if (ancillary === 'absent' || ancillary === 'empty') assert.doesNotMatch(captured.pageText, /CP-888888/, scenario);
+          assert.match(captured.pageText, /CP-1234567/, scenario);
+          if (expected === 'unknown') assert.ok(polls.every(p => processing.test(p.text)), scenario);
+          else assert.doesNotMatch(captured.pageText, processing, scenario);
+        } else {
+          assert.equal(await page.locator('aside, footer').count(), 0, scenario);
+          assert.doesNotMatch(captured.pageText, /Claim history|CP-1234567|CP-888888/, scenario);
+          assert.equal(await page.locator('section[role="status"]').count(), 1, scenario);
+          if (scenario === 'scope-neighbor-no-history') assert.equal(await page.locator('main + section > h2').textContent(), 'Submission result', scenario);
+          if (scenario === 'history-delayed-no-history') assert.ok(polls.length > 1 && processing.test(polls[0].text), scenario);
+        }
+        if (expected === 'submitted') assert.match(captured.pageText, /CP-777777/, scenario);
+        if (expected === 'rejected') assert.match(captured.pageText, /not eligible|pas admissible/, scenario);
+        assert.ok(stored.text_path, scenario);
+        assert.equal(fs.readFileSync(stored.text_path, 'utf8'), captured.pageText + '\n', scenario);
+        assert.equal(captured.pageText, polls.at(-1).text, scenario);
+        assert.equal(result.status, expected, scenario);
+        assert.equal(stored.status, expected, scenario);
+        assert.equal(stored.confirmation_number, expected === 'submitted' ? 'CP-777777' : '', scenario);
+        assert.equal(captured.errorCode || '', { submitted: '', rejected: 'CLAIM_REJECTED', unknown: 'UNKNOWN_RESULT' }[expected], scenario);
+        assert.equal(retry, false, scenario);
+        assert.equal(needsAttention, expected === 'unknown', scenario);
+        assert.equal(feedback[0].status, expected, scenario);
+        assert.equal(feedback[0].type, { submitted: 'claim_submitted', rejected: 'claim_rejected', unknown: 'claim_error' }[expected], scenario);
+        if (expected === 'unknown') assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario);
+      } catch (error) { failures.push(`${scenario}: ${error.message}`); }
+    }
+    assert.equal(failures.length, 0, failures.join('\n'));
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
 async function runMockPortalTests(sectionScope) {
   const watchdog = setTimeout(() => {
     process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
@@ -244,7 +344,9 @@ async function runMockPortalTests(sectionScope) {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
-    if (sectionScope === 'peer') {
+    if (sectionScope === 'ancillary') {
+      await testAncillaryScopes(page, origin);
+    } else if (sectionScope === 'peer') {
       await testPeerScopes(page, origin);
     } else if (sectionScope) {
       await testSectionScope(page, origin);
@@ -338,18 +440,23 @@ async function runMockPortalTests(sectionScope) {
     const failedCleanup = cleanup.find(result => result.status === 'rejected');
     if (failedCleanup) throw failedCleanup.reason;
   }
-  process.stdout.write(sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
+  process.stdout.write(sectionScope === 'ancillary' ? 'Mock portal ancillary-scope tests passed.\n' : sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
   } finally {
     clearTimeout(watchdog);
   }
 }
 
 (async () => {
+  if (process.argv.includes('--ancillary-scope')) {
+    await runMockPortalTests('ancillary');
+    return;
+  }
   if (!process.argv.includes('--peer-scope')) {
     if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
     await runMockPortalTests(true);
   }
   if (!process.argv.includes('--section-scope')) await runMockPortalTests('peer');
+  if (!process.argv.includes('--peer-scope') && !process.argv.includes('--section-scope')) await runMockPortalTests('ancillary');
 })().catch(error => {
   process.stderr.write(`${error.stack || error.message}\n`);
   process.exit(1);
