@@ -1959,11 +1959,14 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
         const semanticScope = element.closest(landmarkSelector + ',' + resultSelector) || document.body;
         const live = semanticScope.matches(resultSelector);
         const region = live ? semanticScope : element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
-        const block = element.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, dt, dd') || region;
+        const heading = element.closest(headingSelector);
+        const block = heading || element.closest('p, div, li, td, dt, dd') || region;
         const section = element.closest(landmarkSelector) || document.body;
         const scopeId = elementId(semanticScope);
         const sectionId = elementId(section);
-        const sectionParentId = elementId(section.parentElement?.closest(landmarkSelector) || document.body);
+        const sectionParent = section.parentElement?.closest(landmarkSelector) || document.body;
+        const sectionParentId = elementId(sectionParent);
+        const sectionGrandparentId = elementId(sectionParent.parentElement?.closest(landmarkSelector) || document.body);
         const regionId = elementId(region);
         const blockId = elementId(block);
         const primary = live || semanticScope.matches('main,[role="main"]');
@@ -1978,12 +1981,12 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
           previous.sectionId !== sectionId || previous.standaloneLive !== standaloneLive || JSON.stringify(previous.labels) !== JSON.stringify(labels);
         if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
         parts.push(text);
-        if (changed) regions.push({ labels, ancillary, primary, live, standaloneLive, scopeId, sectionId, sectionParentId, regionId, text, blocks: [{ id: blockId, text }] });
+        if (changed) regions.push({ labels, ancillary, primary, live, standaloneLive, scopeId, sectionId, sectionParentId, sectionGrandparentId, regionId, text, blocks: [{ id: blockId, text, heading: Boolean(heading) }] });
         else {
           previous.text += (block !== lastBlock ? '\n' : ' ') + text;
           const previousBlock = previous.blocks[previous.blocks.length - 1];
           if (previousBlock.id === blockId) previousBlock.text += ' ' + text;
-          else previous.blocks.push({ id: blockId, text });
+          else previous.blocks.push({ id: blockId, text, heading: Boolean(heading) });
         }
         lastRegion = region;
         lastBlock = block;

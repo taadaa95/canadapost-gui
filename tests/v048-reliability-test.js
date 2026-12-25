@@ -96,11 +96,14 @@ function testOutcomes() {
     blocks: [{ id: 21, text: 'Your request was submitted. Confirmation number: CP-1234567' }] };
   const current = { text: 'Your ticket was created. Ticket number: CP-777777', labels: [], primary: true, scopeId: 3, sectionId: 3, regionId: 30,
     blocks: [{ id: 31, text: 'Your ticket was created. Ticket number: CP-777777' }] };
-  const live = { ...current, live: true, standaloneLive: true };
+  // Model the original history-current fixture: the Processing heading
+  // and pending block belong to the same main section as its direct status child.
+  const actionHeading = { ...processing, text: 'Processing', blocks: [{ id: 12, text: 'Processing', heading: true }] };
+  const live = { ...current, live: true, standaloneLive: true, sectionParentId: processing.sectionId };
   const evidence = (...regions) => ({ regions });
   assert.equal(classifyClaimOutcome(evidence(processing, historical)), null);
   assert.equal(classifyClaimOutcome(evidence(processing, { ...historical, labels: ['Other requests'] })), null);
-  assert.equal(classifyClaimOutcome(evidence(processing, { ...historical, labels: ['Historique 1', 'Décembre'] }, live)).confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, { ...historical, labels: ['Historique 1', 'Décembre'] }, live)).confirmationNumber, 'CP-777777');
   assert.equal(classifyClaimOutcome(evidence({ ...historical, labels: ['Other requests'] }, current)).status, 'unknown');
   assert.equal(classifyClaimOutcome(evidence({ ...current, primary: false })).confirmationNumber, 'CP-777777');
   assert.equal(classifyClaimOutcome(evidence({ ...processing, primary: false }, { ...historical, labels: ['Other requests'] })), null);
@@ -121,14 +124,14 @@ function testOutcomes() {
   for (const label of ['Demandes précédentes', 'Réclamations précédentes', 'Claim history1']) {
     const historicalLive = { ...historical, labels: [label], primary: true, live: true };
     assert.equal(classifyClaimOutcome(evidence(processing, historicalLive)), null, label);
-    assert.equal(classifyClaimOutcome(evidence(processing, historicalLive, live))?.confirmationNumber, 'CP-777777', label);
+    assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, historicalLive, live))?.confirmationNumber, 'CP-777777', label);
   }
   assert.equal(classifyClaimOutcome(evidence({ ...secondary, primary: true, live: true }, live))?.status, 'unknown');
   assert.equal(classifyClaimOutcome(evidence(processingLive, { ...secondary, primary: true, live: true })), null);
   const errorText = 'We couldn’t submit your claim.';
   const error = { ...secondary, text: errorText, labels: [], blocks: [{ id: 21, text: errorText }] };
-  assert.equal(classifyClaimOutcome(evidence(processing, live, error))?.status, 'unknown');
-  assert.equal(classifyClaimOutcome(evidence(processing, live, { ...error, primary: true, live: true }))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, live, error))?.status, 'unknown');
+  assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, live, { ...error, primary: true, live: true }))?.status, 'unknown');
   assert.equal(classifyClaimOutcome(tracked(linked, error), tracked(processingLive, error))?.status, 'unknown');
   const changedText = secondary.text.replace('CP-1234567', 'CP-888888');
   const changedCard = { ...secondary, text: changedText, blocks: [{ id: 21, text: changedText }] };
@@ -151,11 +154,101 @@ function testOutcomes() {
       }
     }
   }
+  assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, live))?.confirmationNumber, 'CP-777777');
+  assert.equal(classifyClaimOutcome(evidence(processing, live)), null, 'unheaded status alone is not current');
+  assert.equal(classifyClaimOutcome(evidence(actionHeading, processing, { ...live, sectionParentId: 99 }, historical)), null, 'nested card not directly owned by action');
   assert.equal(classifyClaimOutcome(evidence(processing, peerOld)), null);
   assert.equal(classifyClaimOutcome(evidence(processing, { ...peerOld, standaloneLive: true })), null);
   assert.equal(classifyClaimOutcome(tracked(linked, { ...secondary, blocks: [{ id: 98, text: secondary.text }] }), tracked(processingLive, secondary))?.status, 'unknown');
   assert.equal(extractConfirmationNumber('Ticket number pending'), '');
   assert.equal(extractConfirmationNumber('Reference Number 1 4437985733418118'), '');
+}
+
+// Metamorphic check: change only excluded evidence, including its order,
+// language, terminal status and appearance between polls. The actionable
+// region identities and outcome assertions are held constant.
+function testAncillaryInvariance() {
+  const failures = [];
+  for (const fr of [false, true]) {
+    const pendingText = fr ? 'Traitement de votre demande…' : 'Processing your request…';
+    const statements = [
+      fr ? 'Votre demande a été soumise. Numéro de confirmation : CP-777777' : 'Your ticket was created. Ticket number: CP-777777',
+      fr ? 'Cet envoi n’est pas admissible à un remboursement.' : 'This package is not eligible for a late-delivery refund.',
+      fr ? 'Une demande de remboursement existe déjà pour ce colis.' : 'An inquiry or refund request already exists for this tracking number.'
+    ];
+    const region = (text, properties = {}) => ({ text, labels: [], blocks: [{ id: 11, text }], scopeId: 1,
+      regionId: 10, sectionId: 1, sectionParentId: 0, primary: true, ...properties });
+    const processing = region(pendingText);
+    const side = (text, labels, ancillary, id) => region(text, { labels, ancillary, scopeId: id,
+      regionId: id, sectionId: id, primary: false, blocks: [{ id: id + 1, text }] });
+    const excluded = [
+      [], [side('', [], true, 100)],
+      [side(statements[0].replace('CP-777777', 'CP-888888'), [], true, 102)],
+      [side(statements[1], [fr ? 'Historique' : 'Claim history'], false, 104)],
+      [side(statements[2], [], true, 106)],
+      [side(statements[2], [fr ? 'Historique' : 'Claim history'], false, 108),
+        side(statements[0].replace('CP-777777', 'CP-888888'), [], true, 110)]
+    ];
+    const snapshot = (action, other, before = false) => ({ generation: 1, regions: before ? [...other, ...action] : [...action, ...other] });
+    const actionHeadingText = fr ? 'Traitement' : 'Processing';
+    const heading = region(actionHeadingText, { blocks: [{ id: 12, text: actionHeadingText, heading: true }] });
+    const current = region(statements[0], { scopeId: 3, sectionId: 3, sectionParentId: 1, sectionGrandparentId: 0,
+      regionId: 30, blocks: [{ id: 31, text: statements[0] }], live: true, standaloneLive: true });
+    const resultHeadingText = fr ? 'Résultat de la soumission' : 'Submission result';
+    const neighborHeading = region(resultHeadingText, { scopeId: 2, sectionId: 2, regionId: 20,
+      primary: false, blocks: [{ id: 21, text: resultHeadingText, heading: true }] });
+    // Positive contextual evidence is invariant too, with or without
+    // ancillary evidence. A named neighboring result is distinct from the
+    // identically placed but unrelated "Other requests" section.
+    const neighbor = { ...current, sectionParentId: 2 };
+    const layouts = [
+      { action: [heading, processing, current], expected: 'submitted' },
+      { action: [processing, neighborHeading, neighbor], expected: 'submitted' },
+      { action: [heading, processing, { ...neighborHeading, text: fr ? 'Autres demandes' : 'Other requests',
+        blocks: [{ id: 21, text: fr ? 'Autres demandes' : 'Other requests', heading: true }] }, neighbor], expected: undefined },
+      { action: [processing, current], expected: undefined }
+    ];
+    for (const { action, expected } of layouts) {
+      const control = classifyClaimOutcome(snapshot(action, []));
+      assert.equal(control?.status, expected);
+      for (const ancillary of excluded) {
+        assert.deepStrictEqual(classifyClaimOutcome(snapshot(action, ancillary)), control);
+        assert.deepStrictEqual(classifyClaimOutcome(snapshot(action, ancillary.slice().reverse(), true)), control);
+      }
+    }
+    for (const [index, text] of statements.entries()) {
+      const old = region(text.replace('CP-777777', 'CP-1234567'), {
+        labels: [fr ? 'Autres demandes' : 'Other requests'], scopeId: 3, sectionId: 3, sectionParentId: 2,
+        regionId: 30, blocks: [{ id: 31, text: text.replace('CP-777777', 'CP-1234567') }],
+        live: true, standaloneLive: true
+      });
+      const actionable = [processing, old];
+      const prior = snapshot(actionable, []);
+      for (const [variant, other] of excluded.entries()) {
+        for (const before of [false, true]) {
+          const label = `${fr ? 'fr' : 'en'} candidate ${index} variant ${variant} before=${before}`;
+          try {
+            assert.strictEqual(classifyClaimOutcome(snapshot(actionable, other, before), prior), null, label);
+            assert.strictEqual(classifyClaimOutcome(prior, snapshot(actionable, other, before)), null, label + ' removed');
+            const linked = region(text);
+            const expected = ['submitted', 'rejected', 'already_submitted'][index];
+            // Use the other two kinds of terminal assertions as the static
+            // competing card, so success/rejection/duplicate all disambiguate.
+            const otherText = statements[(index + 1) % statements.length].replace('CP-777777', 'CP-1234567');
+            const competing = { ...old, text: otherText, blocks: [{ id: 31, text: otherText }] };
+            const baseline = snapshot([processing, competing], []);
+            const updated = [linked, competing];
+            const control = classifyClaimOutcome(snapshot(updated, []), baseline);
+            assert.equal(control?.status, expected, label);
+            assert.deepStrictEqual(classifyClaimOutcome(snapshot(updated, other, before), baseline), control, label);
+            assert.deepStrictEqual(classifyClaimOutcome(snapshot(updated, []), snapshot([processing, competing], other, before)), control, label + ' removed');
+            assert.deepStrictEqual(classifyClaimOutcome(snapshot(updated, other, before), snapshot([processing, competing], excluded.at(-1).slice().reverse())), control, label + ' reordered');
+          } catch (error) { failures.push(error.message); }
+        }
+      }
+    }
+  }
+  assert.deepStrictEqual(failures, [], failures.join('\n'));
 }
 
 async function testSubmissionFaults() {
@@ -591,6 +684,7 @@ async function testSchemaUpgrade() {
 
 (async () => {
   try {
+    testAncillaryInvariance();
     testOutcomes();
     testBlockedSummary();
     await testSubmissionFaults();

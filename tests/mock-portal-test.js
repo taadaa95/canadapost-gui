@@ -238,10 +238,13 @@ async function testAncillaryScopes(page, origin) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-ancillary-scope-'));
   const file = path.join(temp, 'app.sqlite');
   const failures = [];
-  const cases = [...ANCILLARY_CASES, ...HISTORY_FREE_CASES.map(scenario => ({ scenario, outcome: 'success', historyFree: true }))];
+  const cases = [...ANCILLARY_CASES, ...HISTORY_FREE_CASES.flatMap(scenario => [
+    { scenario, outcome: 'success', historyLayout: true, historyFree: true },
+    { scenario: scenario.replace(/-no-history$/, ''), outcome: 'success', historyLayout: true, historyFree: false }
+  ])];
   try {
     for (const [index, item] of cases.entries()) {
-      const { scenario, outcome, ancillary, historyFree } = item;
+      const { scenario, outcome, ancillary, historyLayout, historyFree } = item;
       const expected = { success: 'submitted', rejection: 'rejected', timeout: 'unknown' }[outcome];
       const pin = `SYNTHETIC-ANCILLARY-${index}`;
       await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
@@ -262,7 +265,7 @@ async function testAncillaryScopes(page, origin) {
             const value = await evaluate(fn, arg);
             if (value && Array.isArray(value.regions) && typeof value.text === 'string') {
               polls.push({ ms: Date.now() - start, text: value.text });
-              if (!historyFree) await evaluate(() => window.acknowledgeOutcomePoll?.());
+              if (!historyLayout) await evaluate(() => window.acknowledgeOutcomePoll?.());
             }
             return value;
           };
@@ -281,12 +284,11 @@ async function testAncillaryScopes(page, origin) {
       const retry = db.canAutomaticallyAttempt(file, pin).allowed;
       const needsAttention = db.listClaimHistory(file).find(row => row.trackingNumber === pin).needsAttention;
       const processing = /Processing your request|Traitement de votre demande/;
-      const historical = /CP-888888|Une demande de remboursement existe déjà|Cet envoi n’est pas admissible à un remboursement/;
       process.stdout.write(`[ancillary-scope] ${scenario} ${JSON.stringify({ status: stored.status, ticket: stored.confirmation_number, captureCode: captured.errorCode || '', retry, needsAttention, feedback: feedback[0].status, polls: polls.map(p => ({ ms: p.ms, pending: processing.test(p.text), history: /CP-888888/.test(p.text), current: /CP-777777/.test(p.text) })) })}\n`);
       try {
         // Prove the intended fixture rendered. The current and old card are
         // the same in every variant; only the aside/footer may change.
-        if (!historyFree) {
+        if (!historyLayout) {
           assert.equal(await page.locator('main > p#result').count(), 1, scenario);
           assert.equal(await page.locator('main > section > h2').textContent(), item.language === 'fr' ? 'Autres demandes' : 'Other requests', scenario);
           assert.match(await page.locator('main > section > section[role="status"] > p').textContent(), /CP-1234567/, scenario);
@@ -299,17 +301,31 @@ async function testAncillaryScopes(page, origin) {
             assert.match(polls[1].text, /CP-888888/, scenario + ': visible sidebar must be captured while pending');
           }
           if (['visible', 'revealed', 'footer'].includes(ancillary)) assert.match(captured.pageText, /CP-888888/, scenario);
-          if (['duplicate', 'rejection'].includes(ancillary)) assert.match(captured.pageText, historical, scenario);
+          if (['visible', 'footer'].includes(ancillary)) assert.match(polls[0].text, /CP-888888/, scenario);
+          if (ancillary === 'duplicate') assert.match(captured.pageText, /Une demande de remboursement existe déjà/, scenario);
+          if (ancillary === 'rejection') assert.match(captured.pageText, /Cet envoi n’est pas admissible à un remboursement/, scenario);
           if (ancillary === 'absent' || ancillary === 'empty') assert.doesNotMatch(captured.pageText, /CP-888888/, scenario);
           assert.match(captured.pageText, /CP-1234567/, scenario);
           if (expected === 'unknown') assert.ok(polls.every(p => processing.test(p.text)), scenario);
           else assert.doesNotMatch(captured.pageText, processing, scenario);
         } else {
-          assert.equal(await page.locator('aside, footer').count(), 0, scenario);
-          assert.doesNotMatch(captured.pageText, /Claim history|CP-1234567|CP-888888/, scenario);
+          if (historyFree) {
+            assert.equal(await page.locator('aside, footer').count(), 0, scenario);
+            assert.doesNotMatch(captured.pageText, /Claim history|CP-1234567|CP-888888/, scenario);
+          } else assert.match(captured.pageText, /CP-1234567/, scenario);
           assert.equal(await page.locator('section[role="status"]').count(), 1, scenario);
-          if (scenario === 'scope-neighbor-no-history') assert.equal(await page.locator('main + section > h2').textContent(), 'Submission result', scenario);
-          if (scenario === 'history-delayed-no-history') assert.ok(polls.length > 1 && processing.test(polls[0].text), scenario);
+          if (scenario.startsWith('scope-neighbor')) {
+            assert.equal(await page.locator('body > section > h2').last().textContent(), 'Submission result', scenario);
+          } else {
+            assert.equal(await page.locator('main > h1').textContent(), 'Processing', scenario);
+            assert.equal(await page.locator('main section[role="status"]').count(), 1, scenario);
+          }
+          if (scenario.startsWith('history-delayed')) {
+            assert.ok(polls.length > 1 && processing.test(polls[0].text) && !/CP-777777/.test(polls[0].text), scenario);
+          } else {
+            assert.equal(polls.length, 1, scenario + ': named current result stops on the first capture, independently of history');
+            assert.match(polls[0].text, /CP-777777/, scenario);
+          }
         }
         if (expected === 'submitted') assert.match(captured.pageText, /CP-777777/, scenario);
         if (expected === 'rejected') assert.match(captured.pageText, /not eligible|pas admissible/, scenario);
