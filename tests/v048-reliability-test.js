@@ -206,12 +206,14 @@ function testAncillaryInvariance() {
       { action: [processing, neighborHeading, neighbor], expected: 'submitted' },
       { action: [heading, processing, { ...neighborHeading, text: fr ? 'Autres demandes' : 'Other requests',
         blocks: [{ id: 21, text: fr ? 'Autres demandes' : 'Other requests', heading: true }] }, neighbor], expected: undefined },
-      { action: [processing, current], expected: undefined }
+      { action: [processing, current], expected: undefined },
+      { action: [heading, processing, { ...current, blocks: [{ id: 32, text: 'Unrelated card', heading: true }, ...current.blocks] }], expected: undefined }
     ];
     for (const { action, expected } of layouts) {
       const control = classifyClaimOutcome(snapshot(action, []));
       assert.equal(control?.status, expected);
-      for (const ancillary of excluded) {
+      for (const ancillary of [...excluded, [{ ...current, ancillary: true, text: 'Claim history',
+        blocks: [{ id: 34, text: 'Claim history', heading: true }] }]]) {
         assert.deepStrictEqual(classifyClaimOutcome(snapshot(action, ancillary)), control);
         assert.deepStrictEqual(classifyClaimOutcome(snapshot(action, ancillary.slice().reverse(), true)), control);
       }

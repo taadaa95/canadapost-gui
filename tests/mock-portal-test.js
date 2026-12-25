@@ -8,7 +8,7 @@ const path = require('node:path');
 const db = require('../lib/claim-database');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const worker = require('../scripts/submit-claims');
-const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES } = require('../mock-portal/server');
+const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES } = require('../mock-portal/server');
 
 const TEST_TIMEOUT_MS = 120000;
 const CLEANUP_TIMEOUT_MS = 10000;
@@ -234,11 +234,12 @@ async function testPeerScopes(page, origin) {
 // Exercise real browser captures, not a mock of the classifier. The only
 // synchronization is to acknowledge completed DOM captures to the local
 // fixture; the worker's polling, decision, timeouts and persistence are real.
-async function testAncillaryScopes(page, origin) {
+async function testAncillaryScopes(page, origin, nestedOnly = false) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-ancillary-scope-'));
   const file = path.join(temp, 'app.sqlite');
   const failures = [];
-  const cases = [...ANCILLARY_CASES, ...HISTORY_FREE_CASES.flatMap(scenario => [
+  const nesting = NESTED_ANCILLARY_CASES.map(scenario => ({ scenario, outcome: 'success', historyLayout: true, nestedAncillary: true }));
+  const cases = nestedOnly ? nesting : [...ANCILLARY_CASES, ...nesting, ...HISTORY_FREE_CASES.flatMap(scenario => [
     { scenario, outcome: 'success', historyLayout: true, historyFree: true },
     { scenario: scenario.replace(/-no-history$/, ''), outcome: 'success', historyLayout: true, historyFree: false }
   ])];
@@ -313,6 +314,7 @@ async function testAncillaryScopes(page, origin) {
             assert.equal(await page.locator('aside, footer').count(), 0, scenario);
             assert.doesNotMatch(captured.pageText, /Claim history|CP-1234567|CP-888888/, scenario);
           } else assert.match(captured.pageText, /CP-1234567/, scenario);
+          if (item.nestedAncillary) assert.equal(await page.locator('section[role="status"] > aside, section[role="status"] > footer').count(), 1, scenario);
           assert.equal(await page.locator('section[role="status"]').count(), 1, scenario);
           if (scenario.startsWith('scope-neighbor')) {
             assert.equal(await page.locator('body > section > h2').last().textContent(), 'Submission result', scenario);
@@ -360,8 +362,8 @@ async function runMockPortalTests(sectionScope) {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
-    if (sectionScope === 'ancillary') {
-      await testAncillaryScopes(page, origin);
+    if (sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting') {
+      await testAncillaryScopes(page, origin, sectionScope === 'ancillary-nesting');
     } else if (sectionScope === 'peer') {
       await testPeerScopes(page, origin);
     } else if (sectionScope) {
@@ -456,13 +458,17 @@ async function runMockPortalTests(sectionScope) {
     const failedCleanup = cleanup.find(result => result.status === 'rejected');
     if (failedCleanup) throw failedCleanup.reason;
   }
-  process.stdout.write(sectionScope === 'ancillary' ? 'Mock portal ancillary-scope tests passed.\n' : sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
+  process.stdout.write(sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting' ? 'Mock portal ancillary-scope tests passed.\n' : sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
   } finally {
     clearTimeout(watchdog);
   }
 }
 
 (async () => {
+  if (process.argv.includes('--ancillary-nesting')) {
+    await runMockPortalTests('ancillary-nesting');
+    return;
+  }
   if (process.argv.includes('--ancillary-scope')) {
     await runMockPortalTests('ancillary');
     return;

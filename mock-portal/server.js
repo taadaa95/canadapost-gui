@@ -43,6 +43,7 @@ const ANCILLARY_CASES = Object.freeze(['en', 'fr'].flatMap(language =>
   ]).map(item => Object.freeze({ ...item, scenario: `ancillary-${item.language}-${item.outcome}-${item.ancillary}` })));
 const HISTORY_FREE_CASES = Object.freeze(['scope-neighbor', 'history-current', 'history-delayed']
   .map(scenario => `${scenario}-no-history`));
+const NESTED_ANCILLARY_CASES = Object.freeze(['history-current-nested-ancillary', 'scope-neighbor-nested-ancillary']);
 
 function ancillaryOutcomeHtml({ language, outcome, ancillary }) {
   const fr = language === 'fr';
@@ -92,7 +93,7 @@ const SCENARIOS = Object.freeze([
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
   'scope-conflict', 'scope-insufficient', 'scope-unscoped', 'scope-ambiguous-unscoped',
   ...NESTED_SCOPE_SCENARIOS, ...PEER_SCOPE_CASES.map(item => item.scenario), ...PENDING_SCOPE_CASES,
-  ...ANCILLARY_CASES.map(item => item.scenario), ...HISTORY_FREE_CASES
+  ...ANCILLARY_CASES.map(item => item.scenario), ...HISTORY_FREE_CASES, ...NESTED_ANCILLARY_CASES
 ]);
 
 function escapeHtml(value) {
@@ -160,6 +161,8 @@ function claimHtml(url, scenario) {
   if (ancillary) return ancillaryOutcomeHtml(ancillary);
   const noHistory = HISTORY_FREE_CASES.includes(scenario);
   if (noHistory) scenario = scenario.replace(/-no-history$/, '');
+  const nestedAncillary = NESTED_ANCILLARY_CASES.includes(scenario);
+  if (nestedAncillary) scenario = scenario.replace(/-nested-ancillary$/, '');
   const outcomes = {
     success: 'Your request was submitted. Confirmation number: QA-12345',
     duplicate: 'An inquiry or refund request already exists for this tracking number.',
@@ -248,7 +251,9 @@ function claimHtml(url, scenario) {
       : `<div class="section-title">${fr ? '<div>' + heading + '</div>' : heading}</div>`;
     let card = `<section>${title}${scenario === 'scope-month' ? '<h3>December</h3>' : ''}<div class="ticket-card"><p>${history}</p></div></section>`;
     if (noHistory) card = '';
-    const current = '<section role="status"><p>Your ticket was created.</p><p>Ticket number: CP-777777</p></section>';
+    const current = '<section role="status"><p>Your ticket was created.</p><p>Ticket number: CP-777777</p>' +
+      (nestedAncillary ? card.replace(/^<section>/, '<footer>').replace(/<\/section>$/, '</footer>') : '') + '</section>';
+    if (nestedAncillary) card = '';
     let result = '<main>Processing your request…</main>';
     let neighboring = '';
     if (scenario === 'scope-neighbor') neighboring = `<section><h2>Submission result</h2>${current}</section>`;
@@ -275,7 +280,8 @@ function claimHtml(url, scenario) {
         : fr ? 'Votre demande a été soumise.</p><p>Numéro de confirmation : CP-1234567' : 'Your request was submitted.</p><p>Confirmation number: CP-1234567';
     const nested = !(['history-en', 'history-fr'].includes(scenario) || scenario.includes('-plain-'));
     const card = noHistory ? '' : `<aside><h2>${heading}</h2>${nested ? '<div>' : ''}<p>${history}</p>${nested ? '</div>' : ''}</aside>`;
-    const current = '<section role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-777777</p></section>';
+    const current = '<section role="status"><p>Your request was submitted.</p><p>Confirmation number: CP-777777</p>' +
+      (nestedAncillary ? card : '') + '</section>';
     if (scenario === 'history-delayed') return page('Processing', '<p>Processing your request…</p><div id="history"></div><div id="current"></div>',
       `setTimeout(()=>document.getElementById('history').innerHTML=${JSON.stringify(card)},100);setTimeout(()=>document.getElementById('current').innerHTML=${JSON.stringify(current)},1500);`);
     if (scenario === 'history-section') return page('Processing', '<p>Processing your request…</p>' + card.replace(/aside/g, 'section'));
@@ -284,7 +290,7 @@ function claimHtml(url, scenario) {
     if (scenario === 'history-current-rejection') return page('Ticket outcome', card + '<p role="status">' + outcomes.ineligible + '</p>');
     if (scenario === 'history-current-two-tickets') return page('Ticket outcome', card + current + '<p role="alert">Confirmation number: CP-888888</p>');
     if (scenario === 'history-frame') return page('Processing', '<p>Processing your request…</p><iframe srcdoc="Your request was submitted. Confirmation number: CP-1234567"></iframe>');
-    return page('Processing', '<p>Processing your request…</p>' + card +
+    return page('Processing', '<p>Processing your request…</p>' + (nestedAncillary ? '' : card) +
       (['history-current', 'history-current-conflict', 'history-duplicate-current', 'history-rejection-current'].includes(scenario) ? current : '') +
       (scenario === 'history-current-conflict' ? '<div role="alert">We couldn’t submit your claim.</div>' : ''));
   }
@@ -393,7 +399,7 @@ function createMockPortal({ host = '127.0.0.1', port = 0, defaultScenario = 'suc
   };
 }
 
-module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES };
+module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES };
 
 if (require.main === module) {
   const portal = createMockPortal({ port: Number(process.env.MOCK_PORTAL_PORT || 0) });

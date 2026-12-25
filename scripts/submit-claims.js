@@ -1970,10 +1970,11 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
         const regionId = elementId(region);
         const blockId = elementId(block);
         const primary = live || semanticScope.matches('main,[role="main"]');
-        // A bare result section is different from a status inside another
-        // independently labelled card. Neither distinction erases conflicts.
+        // Record the structural live landmark only. Its actionable headings
+        // are evaluated after auxiliary regions have been excluded; a hidden
+        // or ancillary heading must not change the result channel's meaning.
         const standaloneLive = live && section === semanticScope &&
-          !semanticScope.matches('main,[role="main"]') && !semanticScope.querySelector(headingSelector);
+          !semanticScope.matches('main,[role="main"]');
         const text = node.textContent.replace(/\s+/g, ' ').trim();
         const previous = regions[regions.length - 1];
         const changed = !previous || region !== lastRegion || previous.ancillary !== ancillary ||
