@@ -8,7 +8,7 @@ const path = require('node:path');
 const db = require('../lib/claim-database');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const worker = require('../scripts/submit-claims');
-const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES } = require('../mock-portal/server');
+const { createMockPortal, SCENARIOS, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES, ACTION_CONTEXT_CASES } = require('../mock-portal/server');
 
 const TEST_TIMEOUT_MS = 120000;
 const CLEANUP_TIMEOUT_MS = 10000;
@@ -349,6 +349,115 @@ async function testAncillaryScopes(page, origin, nestedOnly = false) {
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }
 
+// Real action-frame capture and final-action transaction. The local fixture
+// waits for actual captures as well as 1.5s, not a guessed browser sleep.
+async function testActionContexts(page, origin) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cpcr-action-context-'));
+  const file = path.join(temp, 'app.sqlite');
+  const failures = [];
+  try {
+    for (const [index, item] of ACTION_CONTEXT_CASES.entries()) {
+      const { scenario, layout, outcome, name, message, placement } = item;
+      const expected = { success: 'submitted', rejection: 'rejected', timeout: 'unknown' }[outcome];
+      const pin = `SYNTHETIC-CONTEXT-${index}`;
+      await page.goto(`${origin}/claim?scenario=${scenario}&stage=final`);
+      const baseline = await worker.collectOutcomeText(page);
+      assert.doesNotMatch(baseline, /CP-\d+/, scenario);
+      const id = db.beginClaimAttempt(file, { trackingNumber: pin });
+      const polls = [];
+      let captured;
+      const result = await lifecycle.runFinalSubmission({
+        click: mark => worker.clickCreateTicket(page, mark),
+        markPending: () => db.markFinalActionPending(file, id),
+        capture: async dispatch => {
+          const frame = dispatch.actionFrame;
+          assert.strictEqual(frame, page.mainFrame(), scenario);
+          const evaluate = frame.evaluate.bind(frame);
+          const start = Date.now();
+          frame.evaluate = async (fn, arg) => {
+            const value = await evaluate(fn, arg);
+            if (value && Array.isArray(value.regions) && typeof value.text === 'string') {
+              const dom = await evaluate(() => {
+                const node = document.getElementById('result');
+                return { text: node.textContent, busy: node.getAttribute('aria-busy'), sameNode: node === window.reviewResultNode, updateMs: window.reviewOutcomeElapsed ?? null };
+              });
+              polls.push({ ms: Date.now() - start, text: value.text, result: dom });
+              await evaluate(() => window.acknowledgeOutcomePoll?.());
+            }
+            return value;
+          };
+          try {
+            captured = await worker.waitForClaimOutcome(page, 3500, pin, index + 1, temp, { ...dispatch.actionBaseline, priorText: baseline }, frame);
+            return captured;
+          } finally { frame.evaluate = evaluate; }
+        },
+        persist: outcome => db.completeClaimAttempt(file, id, outcome)
+      });
+      const artifacts = await worker.saveOptionalClaimArtifacts(page, temp, 'claim-review', index + 1, captured.pageText);
+      db.completeClaimAttempt(file, id, { ...result, ...artifacts });
+      const stored = db.latestAttemptState(file, pin);
+      const feedback = [];
+      worker.emitPersistedClaimResult(stored, { row: index + 1 }, pin, (type, event) => feedback.push({ type, ...event }));
+      const retry = db.canAutomaticallyAttempt(file, pin).allowed;
+      const needsAttention = db.listClaimHistory(file).find(row => row.trackingNumber === pin).needsAttention;
+      process.stdout.write(`[action-context] ${scenario} ${JSON.stringify({ status: stored.status, ticket: stored.confirmation_number, captureCode: captured.errorCode || '', retry, needsAttention, feedback: feedback[0].status, polls: polls.map(p => ({ ms: p.ms, result: p.result, old: /CP-1234567/.test(p.text) })) })}\n`);
+      try {
+        assert.equal(await page.locator('main > p#result').count(), 1, scenario);
+        assert.equal(await page.locator('html').getAttribute('lang'), item.language, scenario);
+        if (layout === 'named') {
+          assert.equal(await page.locator('main > h1').textContent(), item.language === 'fr' ? 'Traitement' : 'Processing', scenario);
+          const selector = name === 'labelledby' ? 'main > section[role="status"][aria-labelledby="other-name"]'
+            : name === 'wrapper' ? 'main > div[aria-label] > section[role="alert"]' : 'main > section[role="status"][aria-label]';
+          assert.equal(await page.locator(selector).count(), 1, scenario);
+          assert.match(await page.locator(selector).textContent(), /CP-1234567/, scenario);
+          const otherLabel = item.language === 'fr' ? 'Autres demandes' : 'Other requests';
+          if (name === 'labelledby') assert.equal(await page.locator('#other-name').textContent(), otherLabel, scenario);
+          else assert.equal(await page.locator(name === 'wrapper' ? 'main > div[aria-label]' : selector).getAttribute('aria-label'), otherLabel, scenario);
+          assert.equal(await page.locator('#result').getAttribute('role'), null, scenario);
+        }
+        if (layout === 'busy') {
+          assert.equal(await page.locator('main > #result[role="status"]').count(), 1, scenario);
+          assert.match(await page.locator('main > section > section[role="status"] > p').textContent(), /CP-1234567/, scenario);
+          assert.equal(polls[0].result.busy, 'true', scenario);
+          assert.equal(await page.locator('#result').getAttribute('aria-busy'), outcome === 'timeout' ? 'true' : 'false', scenario);
+          if (message === 'empty') assert.equal(polls[0].result.text, '', scenario);
+        }
+        if (layout === 'split') {
+          assert.equal(await page.locator(placement === 'footer-between' ? 'footer[aria-busy="true"]' : 'aside[aria-busy="true"]').count(), 1, scenario);
+          const children = await page.locator('main > section[role="status"]').evaluateAll(nodes => nodes.map(node => [...node.children].map(child => child.tagName).join(',')));
+          assert.deepStrictEqual(children, { before: ['ASIDE,P,P'], between: ['P,ASIDE,P'], after: ['P,P,ASIDE'], 'footer-between': ['P,FOOTER,P'], distinct: ['P', 'P'], wrapped: ['DIV,ASIDE,DIV'] }[placement], scenario);
+          if (expected === 'submitted') assert.equal(polls.length, 1, scenario);
+        } else {
+          assert.ok(polls.length >= 2, scenario + ': old ticket must be captured while processing, not submitted on first poll');
+          assert.ok(polls.slice(0, 2).every(p => p.result.sameNode && p.result.text === polls[0].result.text && /CP-1234567/.test(p.text)), scenario);
+          assert.ok(polls.every(p => p.result.sameNode), scenario);
+          if (outcome === 'timeout') assert.ok(polls.every(p => p.result.text === polls[0].result.text), scenario);
+          else {
+            assert.notEqual(polls.at(-1).result.text, polls[0].result.text, scenario);
+            assert.equal(polls[0].result.updateMs, null, scenario);
+            assert.ok(polls.at(-1).result.updateMs >= 1500, scenario);
+          }
+        }
+        assert.match(captured.pageText, /CP-1234567/, scenario);
+        if (expected === 'submitted') assert.match(captured.pageText, /CP-777777/, scenario);
+        if (expected === 'rejected') assert.match(captured.pageText, /not eligible|pas admissible/, scenario);
+        assert.equal(captured.pageText, polls.at(-1).text, scenario);
+        assert.equal(fs.readFileSync(stored.text_path, 'utf8'), captured.pageText + '\n', scenario);
+        assert.equal(result.status, expected, scenario);
+        assert.equal(stored.status, expected, scenario);
+        assert.equal(stored.confirmation_number, expected === 'submitted' ? 'CP-777777' : '', scenario);
+        assert.equal(captured.errorCode || '', { submitted: '', rejected: 'CLAIM_REJECTED', unknown: 'UNKNOWN_RESULT' }[expected], scenario);
+        assert.equal(retry, false, scenario);
+        assert.equal(needsAttention, expected === 'unknown', scenario);
+        assert.equal(feedback[0].status, expected, scenario);
+        assert.equal(feedback[0].type, { submitted: 'claim_submitted', rejected: 'claim_rejected', unknown: 'claim_error' }[expected], scenario);
+        if (expected === 'unknown') assert.equal(stored.error_code, 'RECONCILIATION_REQUIRED', scenario);
+      } catch (error) { failures.push(`${scenario}: ${error.message}`); }
+    }
+    assert.equal(failures.length, 0, failures.join('\n'));
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
 async function runMockPortalTests(sectionScope) {
   const watchdog = setTimeout(() => {
     process.stderr.write(`Mock portal test exceeded ${TEST_TIMEOUT_MS} ms.\n`);
@@ -362,7 +471,9 @@ async function runMockPortalTests(sectionScope) {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
-    if (sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting') {
+    if (sectionScope === 'action-context') {
+      await testActionContexts(page, origin);
+    } else if (sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting') {
       await testAncillaryScopes(page, origin, sectionScope === 'ancillary-nesting');
     } else if (sectionScope === 'peer') {
       await testPeerScopes(page, origin);
@@ -458,13 +569,17 @@ async function runMockPortalTests(sectionScope) {
     const failedCleanup = cleanup.find(result => result.status === 'rejected');
     if (failedCleanup) throw failedCleanup.reason;
   }
-  process.stdout.write(sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting' ? 'Mock portal ancillary-scope tests passed.\n' : sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
+  process.stdout.write(sectionScope === 'action-context' ? 'Mock portal action-context tests passed.\n' : sectionScope === 'ancillary' || sectionScope === 'ancillary-nesting' ? 'Mock portal ancillary-scope tests passed.\n' : sectionScope === 'peer' ? 'Mock portal peer-scope tests passed.\n' : sectionScope ? 'Mock portal section-scope tests passed.\n' : 'Mock portal tests passed.\n');
   } finally {
     clearTimeout(watchdog);
   }
 }
 
 (async () => {
+  if (process.argv.includes('--action-context')) {
+    await runMockPortalTests('action-context');
+    return;
+  }
   if (process.argv.includes('--ancillary-nesting')) {
     await runMockPortalTests('ancillary-nesting');
     return;
@@ -478,7 +593,10 @@ async function runMockPortalTests(sectionScope) {
     await runMockPortalTests(true);
   }
   if (!process.argv.includes('--section-scope')) await runMockPortalTests('peer');
-  if (!process.argv.includes('--peer-scope') && !process.argv.includes('--section-scope')) await runMockPortalTests('ancillary');
+  if (!process.argv.includes('--peer-scope') && !process.argv.includes('--section-scope')) {
+    await runMockPortalTests('ancillary');
+    await runMockPortalTests('action-context');
+  }
 })().catch(error => {
   process.stderr.write(`${error.stack || error.message}\n`);
   process.exit(1);

@@ -1948,46 +1948,58 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
       let lastRegion = null;
       let lastBlock = null;
 
-      function captureText(node, labels, ancillary) {
+      // Record semantic ownership once for text and explicit busy markers.
+      // Busy state can exist without any rendered text, and an ARIA name
+      // has an owner independent of the visible inherited heading outline.
+      function describeRegion(element, labels, nameSources, ancillary) {
+        const semanticScope = element.closest(landmarkSelector + ',' + resultSelector) || document.body;
+        const live = semanticScope.matches(resultSelector);
+        const region = live ? semanticScope : element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
+        const section = element.closest(landmarkSelector) || document.body;
+        const sectionParent = section.parentElement?.closest(landmarkSelector) || document.body;
+        return { region, context: {
+          labels, nameSources, ancillary, live,
+          primary: live || semanticScope.matches('main,[role="main"]'),
+          standaloneLive: live && section === semanticScope && !semanticScope.matches('main,[role="main"]'),
+          scopeId: elementId(semanticScope), regionId: elementId(region),
+          sectionId: elementId(section), sectionParentId: elementId(sectionParent),
+          sectionGrandparentId: elementId(sectionParent.parentElement?.closest(landmarkSelector) || document.body)
+        } };
+      }
+
+      function captureBusy(element, labels, nameSources, ancillary) {
+        const { context } = describeRegion(element, labels, nameSources, ancillary);
+        // Do not insert synthetic text into the visible evidence artifact.
+        regions.push({ ...context, text: '', blocks: [{ id: elementId(element), text: '', busy: true }] });
+      }
+
+      function captureText(node, labels, nameSources, ancillary) {
         if (!node.textContent.trim()) return;
         const range = document.createRange();
         range.selectNodeContents(node);
         if (![...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)) return;
         const element = node.parentElement;
-        // The nearest semantic boundary owns this evidence. A card nested
-        // inside a main or live container is still an independent scope.
-        const semanticScope = element.closest(landmarkSelector + ',' + resultSelector) || document.body;
-        const live = semanticScope.matches(resultSelector);
-        const region = live ? semanticScope : element.closest('main, article, section, aside, nav, header, footer, div, [role="region"]') || document.body;
+        const { region, context } = describeRegion(element, labels, nameSources, ancillary);
         const heading = element.closest(headingSelector);
         const block = heading || element.closest('p, div, li, td, dt, dd') || region;
-        const section = element.closest(landmarkSelector) || document.body;
-        const scopeId = elementId(semanticScope);
-        const sectionId = elementId(section);
-        const sectionParent = section.parentElement?.closest(landmarkSelector) || document.body;
-        const sectionParentId = elementId(sectionParent);
-        const sectionGrandparentId = elementId(sectionParent.parentElement?.closest(landmarkSelector) || document.body);
-        const regionId = elementId(region);
         const blockId = elementId(block);
-        const primary = live || semanticScope.matches('main,[role="main"]');
-        // Record the structural live landmark only. Its actionable headings
-        // are evaluated after auxiliary regions have been excluded; a hidden
-        // or ancillary heading must not change the result channel's meaning.
-        const standaloneLive = live && section === semanticScope &&
-          !semanticScope.matches('main,[role="main"]');
+        const blockContext = { id: blockId, parentId: elementId(block.parentElement || document.body), tag: block.tagName, heading: Boolean(heading) };
         const text = node.textContent.replace(/\s+/g, ' ').trim();
         const previous = regions[regions.length - 1];
-        const changed = !previous || region !== lastRegion || previous.ancillary !== ancillary ||
-          previous.primary !== primary || previous.live !== live || previous.scopeId !== scopeId ||
-          previous.sectionId !== sectionId || previous.standaloneLive !== standaloneLive || JSON.stringify(previous.labels) !== JSON.stringify(labels);
+        const changed = !previous || region !== lastRegion || !previous.text ||
+          previous.ancillary !== ancillary || previous.primary !== context.primary ||
+          previous.live !== context.live || previous.scopeId !== context.scopeId ||
+          previous.sectionId !== context.sectionId || previous.standaloneLive !== context.standaloneLive ||
+          JSON.stringify(previous.labels) !== JSON.stringify(labels) ||
+          JSON.stringify(previous.nameSources) !== JSON.stringify(nameSources);
         if (parts.length) parts.push(region !== lastRegion ? '\n\n' : block !== lastBlock ? '\n' : ' ');
         parts.push(text);
-        if (changed) regions.push({ labels, ancillary, primary, live, standaloneLive, scopeId, sectionId, sectionParentId, sectionGrandparentId, regionId, text, blocks: [{ id: blockId, text, heading: Boolean(heading) }] });
+        if (changed) regions.push({ ...context, text, blocks: [{ ...blockContext, text }] });
         else {
           previous.text += (block !== lastBlock ? '\n' : ' ') + text;
           const previousBlock = previous.blocks[previous.blocks.length - 1];
           if (previousBlock.id === blockId) previousBlock.text += ' ' + text;
-          else previous.blocks.push({ id: blockId, text, heading: Boolean(heading) });
+          else previous.blocks.push({ ...blockContext, text });
         }
         lastRegion = region;
         lastBlock = block;
@@ -1998,7 +2010,7 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
       // divs cannot erase it. Independent sections get their own outline and
       // inherit only the enclosing section context, never a preceding section's
       // headings. Higher-level headings survive subordinate headings.
-      function visit(element, inheritedLabels, outline, inheritedAncillary) {
+      function visit(element, inheritedLabels, outline, inheritedAncillary, inheritedNames) {
         if (!isVisible(element)) return;
         const heading = element.matches(headingSelector);
         const role = element.getAttribute('role') || '';
@@ -2013,25 +2025,36 @@ async function collectOutcomeEvidence(page, actionFrame = page.mainFrame(), trac
         const boundary = !heading && !layout;
         const activeOutline = boundary ? [] : outline;
         const labels = boundary ? [...inheritedLabels, ...outline.map(entry => entry.label)] : [...inheritedLabels];
+        const nameSources = [...inheritedNames];
         const label = element.getAttribute('aria-label');
-        if (label) labels.push(label);
-        for (const id of (element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+        if (label?.trim()) {
+          labels.push(label);
+          nameSources.push({ ownerId: elementId(element), source: 'aria-label', value: label });
+        }
+        const references = (element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+        for (const id of references) {
           const labelled = document.getElementById(id);
           if (labelled && isVisible(labelled)) labels.push(labelled.innerText);
+          // Even an unavailable/hidden reference is an independent name
+          // declaration, not evidence that the section is unnamed.
+          nameSources.push({ ownerId: elementId(element), source: 'aria-labelledby', value: id });
         }
         if (heading) {
           const level = Number(element.getAttribute('aria-level')) || Number(element.tagName.match(/^H([1-6])$/)?.[1]) || 2;
           while (activeOutline.length && activeOutline.at(-1).level >= level) activeOutline.pop();
           activeOutline.push({ level, label: element.innerText });
         }
+        if (element.getAttribute('aria-busy')?.toLowerCase() === 'true') {
+          captureBusy(element, [...labels, ...activeOutline.map(entry => entry.label)], nameSources, ancillary);
+        }
         for (const child of element.childNodes) {
-          if (child.nodeType === document.defaultView.Node.ELEMENT_NODE) visit(child, labels, activeOutline, ancillary);
+          if (child.nodeType === document.defaultView.Node.ELEMENT_NODE) visit(child, labels, activeOutline, ancillary, nameSources);
           else if (child.nodeType === document.defaultView.Node.TEXT_NODE) {
-            captureText(child, [...labels, ...activeOutline.map(entry => entry.label)], ancillary);
+            captureText(child, [...labels, ...activeOutline.map(entry => entry.label)], nameSources, ancillary);
           }
         }
       }
-      visit(document.body, [], [], false);
+      visit(document.body, [], [], false, []);
       return { text: parts.join(''), regions };
     };
     let capture = null;

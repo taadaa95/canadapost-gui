@@ -45,6 +45,76 @@ const HISTORY_FREE_CASES = Object.freeze(['scope-neighbor', 'history-current', '
   .map(scenario => `${scenario}-no-history`));
 const NESTED_ANCILLARY_CASES = Object.freeze(['history-current-nested-ancillary', 'scope-neighbor-nested-ancillary']);
 
+// Hold the old card fixed while varying only the action's accessible name,
+// busy state, or the placement of excluded content.
+const ACTION_CONTEXT_CASES = Object.freeze(['en', 'fr'].flatMap(language => [
+  ...['success', 'rejection', 'timeout'].map(outcome => ({ language, layout: 'named', outcome, name: 'label' })),
+  ...['long', 'short', 'wait'].flatMap(message => ['success', 'rejection', 'timeout'].map(outcome =>
+    ({ language, layout: 'busy', message, outcome }))),
+  { language, layout: 'named', name: 'labelledby', outcome: 'rejection' },
+  { language, layout: 'named', name: 'wrapper', outcome: 'success' },
+  { language, layout: 'busy', message: 'empty', outcome: 'success' },
+  { language, layout: 'busy', message: 'unfamiliar', outcome: 'timeout' },
+  ...['before', 'between', 'after', 'footer-between'].map(placement => ({ language, layout: 'split', placement, outcome: 'success' })),
+  { language, layout: 'split', placement: 'distinct', outcome: 'timeout' },
+  { language, layout: 'split', placement: 'wrapped', outcome: 'timeout' }
+]).map(item => Object.freeze({ ...item, scenario: ['action-context', item.language, item.layout, item.name || item.message || item.placement, item.outcome].join('-') })));
+
+function actionContextHtml(item) {
+  const { language, layout, name, message, outcome, placement } = item;
+  const fr = language === 'fr';
+  const heading = fr ? 'Traitement' : 'Processing';
+  const other = fr ? 'Autres demandes' : 'Other requests';
+  const assertion = fr ? 'Votre demande a été soumise.' : 'Your request was submitted.';
+  const number = fr ? 'Numéro de confirmation :' : 'Confirmation number:';
+  const pending = (fr ? { long: 'Traitement de votre demande…', short: 'Traitement en cours…', wait: 'Veuillez patienter…', empty: '', unfamiliar: 'Étape 4' }
+    : { long: 'Processing your request…', short: 'Processing…', wait: 'Please wait…', empty: '', unfamiliar: 'Step 4' })[message || 'long'];
+  const success = fr ? assertion + ' ' + number + ' CP-777777' : 'Your ticket was created. Ticket number: CP-777777';
+  const rejection = fr ? 'Cet envoi n’est pas admissible à un remboursement.' : 'This package is not eligible for a late-delivery refund.';
+  const current = outcome === 'success' ? success : outcome === 'rejection' ? rejection : '';
+  const old = '<p>' + assertion + ' ' + number + ' CP-1234567</p>';
+  let body;
+  let script = '';
+  if (layout === 'split') {
+    const tag = placement === 'footer-between' ? 'footer' : 'aside';
+    const history = '<' + tag + ' aria-busy="true"><h2>' + (fr ? 'Historique' : 'Claim history') + '</h2>' + old + '</' + tag + '>';
+    const first = '<p>' + assertion + '</p>';
+    const second = '<p>' + number + ' CP-777777</p>';
+    const live = placement === 'distinct' ? '<section role="status">' + first + '</section>' + history + '<section role="status">' + second + '</section>'
+      : placement === 'wrapped' ? '<section role="status"><div>' + first + '</div>' + history + '<div>' + second + '</div></section>'
+        : '<section role="status">' + (placement === 'before' ? history : '') + first + (['between', 'footer-between'].includes(placement) ? history : '') + second + (placement === 'after' ? history : '') + '</section>';
+    // Busy ancillary state cannot prevent a verified current confirmation.
+    body = '<main><h1>' + heading + '</h1><p id="result">' + pending + '</p>' + live + '</main>';
+  } else {
+    const card = layout === 'busy' ? '<section><h2>' + other + '</h2><section role="status">' + old + '</section></section>'
+      : name === 'labelledby' ? '<section role="status" aria-labelledby="other-name"><span id="other-name">' + other + '</span>' + old + '</section>'
+        : name === 'wrapper' ? '<div aria-label="' + other + '"><section role="alert">' + old + '</section></div>'
+          : '<section role="status" aria-label="' + other + '">' + old + '</section>';
+    body = '<main>' + (layout === 'named' ? '<h1>' + heading + '</h1>' : '') + '<p id="result"' + (layout === 'busy' ? ' role="status" aria-busy="true"' : '') + '>' + pending + '</p>' + card + '</main>';
+    script = `<script>
+      const resultNode = document.getElementById('result');
+      window.reviewResultNode = resultNode;
+      const started = performance.now();
+      let polls = 0, elapsed = false;
+      const update = () => {
+        if (elapsed && polls >= 2 && ${JSON.stringify(Boolean(current))}) {
+          window.reviewOutcomeElapsed = performance.now() - started;
+          resultNode.textContent = ${JSON.stringify(current)};
+          if (${JSON.stringify(layout === 'busy')}) resultNode.setAttribute('aria-busy', 'false');
+        }
+      };
+      window.acknowledgeOutcomePoll = () => { polls++; update(); };
+      const ready = () => {
+        const remaining = 1500 - (performance.now() - started);
+        if (remaining > 0) setTimeout(ready, Math.ceil(remaining));
+        else { elapsed = true; update(); }
+      };
+      setTimeout(ready, 1500);
+    </script>`;
+  }
+  return `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>Ticket outcome</title></head><body>${body}${script}</body></html>`;
+}
+
 function ancillaryOutcomeHtml({ language, outcome, ancillary }) {
   const fr = language === 'fr';
   const pending = fr ? 'Traitement de votre demande…' : 'Processing your request…';
@@ -93,7 +163,7 @@ const SCENARIOS = Object.freeze([
   'scope-neighbor', 'scope-duplicate', 'scope-rejection', 'scope-current-duplicate', 'scope-current-rejection',
   'scope-conflict', 'scope-insufficient', 'scope-unscoped', 'scope-ambiguous-unscoped',
   ...NESTED_SCOPE_SCENARIOS, ...PEER_SCOPE_CASES.map(item => item.scenario), ...PENDING_SCOPE_CASES,
-  ...ANCILLARY_CASES.map(item => item.scenario), ...HISTORY_FREE_CASES, ...NESTED_ANCILLARY_CASES
+  ...ANCILLARY_CASES.map(item => item.scenario), ...HISTORY_FREE_CASES, ...NESTED_ANCILLARY_CASES, ...ACTION_CONTEXT_CASES.map(item => item.scenario)
 ]);
 
 function escapeHtml(value) {
@@ -157,6 +227,8 @@ function claimHtml(url, scenario) {
     return page('Final review', '<button type="button">Create Ticket</button>' +
       (scenario === 'stale-confirmation' ? '<p>Previous ticket number: QA-12345</p>' : scenario === 'stale-case' ? '<p>Previous ticket number: cp-1234567</p>' : ''), script);
   }
+  const actionContext = ACTION_CONTEXT_CASES.find(item => item.scenario === scenario);
+  if (actionContext) return actionContextHtml(actionContext);
   const ancillary = ANCILLARY_CASES.find(item => item.scenario === scenario);
   if (ancillary) return ancillaryOutcomeHtml(ancillary);
   const noHistory = HISTORY_FREE_CASES.includes(scenario);
@@ -399,7 +471,7 @@ function createMockPortal({ host = '127.0.0.1', port = 0, defaultScenario = 'suc
   };
 }
 
-module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES };
+module.exports = { SCENARIOS, createMockPortal, PEER_SCOPE_CASES, PENDING_SCOPE_CASES, ANCILLARY_CASES, HISTORY_FREE_CASES, NESTED_ANCILLARY_CASES, ACTION_CONTEXT_CASES };
 
 if (require.main === module) {
   const portal = createMockPortal({ port: Number(process.env.MOCK_PORTAL_PORT || 0) });

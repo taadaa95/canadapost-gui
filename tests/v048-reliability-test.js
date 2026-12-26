@@ -10,7 +10,7 @@ const profile = require('../lib/account-profile');
 const queue = require('../lib/step3-queue-service');
 const { submissionReadiness, readClaimsCsv } = require('../lib/claim-queue');
 const { classifyEligibility } = require('../lib/policy-engine');
-const { classifyClaimOutcome, extractConfirmationNumber, summarizeClaimResults } = require('../lib/step3/outcome');
+const { classifyClaimOutcome, hasPendingOutcome, extractConfirmationNumber, summarizeClaimResults } = require('../lib/step3/outcome');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const { faultPoint } = require('../lib/fault-injection');
 const { TrackingCheckpoint, hasUsableCheckpoint } = require('../lib/tracking-checkpoint');
@@ -251,6 +251,80 @@ function testAncillaryInvariance() {
     }
   }
   assert.deepStrictEqual(failures, [], failures.join('\n'));
+}
+
+// Compact structured regressions complement real Chromium capture: names
+// have owners, busy state is independent of message, and adjacent fragments
+// can only be joined with identical live-region provenance.
+function testActionContexts() {
+  for (const fr of [false, true]) {
+    const headingText = fr ? 'Traitement' : 'Processing';
+    const processingText = fr ? 'Traitement de votre demande…' : 'Processing your request…';
+    const assertion = fr ? 'Votre demande a été soumise.' : 'Your request was submitted.';
+    const number = fr ? 'Numéro de confirmation :' : 'Confirmation number:';
+    const success = assertion + ' ' + number + ' CP-777777';
+    const rejection = fr ? 'Cet envoi n’est pas admissible à un remboursement.' : 'This package is not eligible for a late-delivery refund.';
+    const region = (text, properties = {}) => ({ text, labels: [], nameSources: [], primary: true, scopeId: 1,
+      sectionId: 1, sectionParentId: 0, regionId: 1, blocks: [{ id: 10, text }], ...properties });
+    const heading = region(headingText, { blocks: [{ id: 11, text: headingText, heading: true }] });
+    const processing = region(processingText);
+    const card = region(success.replace('CP-777777', 'CP-1234567'), {
+      scopeId: 2, regionId: 2, sectionId: 2, sectionParentId: 1, sectionGrandparentId: 0,
+      standaloneLive: true, live: true, blocks: [{ id: 20, text: success.replace('CP-777777', 'CP-1234567') }]
+    });
+    const snapshot = (...regions) => ({ generation: 1, regions });
+    for (const source of ['aria-label', 'aria-labelledby']) {
+      for (const ownerId of [2, 99]) {
+        // The same visible name text can have different ownership. Even
+        // an unfamiliar name or unresolved IDREF does not inherit authority.
+        const name = { source, ownerId, value: fr ? 'Autres demandes' : 'Other requests' };
+        const named = { ...card, labels: [name.value], nameSources: [name] };
+        const before = snapshot(heading, processing, named);
+        assert.equal(classifyClaimOutcome(before, before), null);
+        assert.equal(classifyClaimOutcome(snapshot(heading, region(success), named), before)?.confirmationNumber, 'CP-777777');
+        assert.equal(classifyClaimOutcome(snapshot(heading, region(rejection), named), before)?.status, 'rejected');
+        assert.equal(classifyClaimOutcome(snapshot(heading, named), before), null);
+        const sharedName = { ...name, ownerId: 1 };
+        const inherited = value => ({ ...value, nameSources: [sharedName] });
+        assert.equal(classifyClaimOutcome(snapshot(inherited(heading), inherited(processing), inherited(card)))?.confirmationNumber, 'CP-1234567');
+      }
+    }
+    for (const text of [processingText, fr ? 'Veuillez patienter…' : 'Please wait…', '', '4']) {
+      const status = { live: true, scopeId: 10, regionId: 10 };
+      const busy = region('', { ...status, blocks: [{ id: 10, text: '', busy: true }] });
+      const visible = region(text, status);
+      const before = snapshot(busy, visible, card);
+      assert.equal(hasPendingOutcome(before), true);
+      assert.equal(classifyClaimOutcome(before, before), null);
+      assert.equal(classifyClaimOutcome(snapshot(busy, region(success, status), card), before), null, 'terminal text while still busy is not sufficient');
+      for (const [result, expected] of [[success, 'submitted'], [rejection, 'rejected']]) {
+        const update = region(result, status);
+        const outcome = classifyClaimOutcome(snapshot(update, card), before);
+        assert.equal(outcome?.status, expected);
+        assert.equal(outcome?.confirmationNumber || '', expected === 'submitted' ? 'CP-777777' : '');
+      }
+      assert.equal(classifyClaimOutcome(snapshot(region('4', status), card), before), null, 'busy cleared without outcome');
+      const terminalBefore = snapshot(busy, region(success, status), card);
+      assert.equal(classifyClaimOutcome(snapshot(region(success, status), card), terminalBefore)?.status, 'unknown', 'busy cleared without changing a conflicting terminal assertion');
+    }
+    const current = { ...card, text: success, blocks: [{ id: 20, text: success }] };
+    const first = { ...current, text: assertion, blocks: [{ id: 21, text: assertion, parentId: 2, tag: 'P' }] };
+    const second = { ...current, text: number + ' CP-777777', blocks: [{ id: 22, text: number + ' CP-777777', parentId: 2, tag: 'P' }] };
+    const excluded = { ...card, ancillary: true, blocks: [{ id: 30, text: '', busy: true }, ...card.blocks] };
+    for (const order of [[excluded, first, second], [first, excluded, second], [first, second, excluded]]) {
+      assert.equal(classifyClaimOutcome(snapshot(heading, processing, ...order))?.confirmationNumber, 'CP-777777');
+    }
+    for (const unrelated of [
+      { ...second, regionId: 3, scopeId: 3, sectionId: 3 },
+      { ...second, sectionId: 3 },
+      { ...second, blocks: [{ ...second.blocks[0], parentId: 9 }] },
+      { ...second, nameSources: [{ ownerId: 2, source: 'aria-label', value: 'Other' }] }
+    ]) {
+      assert.equal(classifyClaimOutcome(snapshot(heading, processing, first, excluded, unrelated)), null);
+    }
+    const intervening = region('More items', { sectionId: 3, scopeId: 3, regionId: 3 });
+    assert.equal(classifyClaimOutcome(snapshot(heading, processing, first, intervening, second)), null);
+  }
 }
 
 async function testSubmissionFaults() {
@@ -687,6 +761,7 @@ async function testSchemaUpgrade() {
 (async () => {
   try {
     testAncillaryInvariance();
+    testActionContexts();
     testOutcomes();
     testBlockedSummary();
     await testSubmissionFaults();
