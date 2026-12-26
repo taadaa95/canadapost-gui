@@ -5,6 +5,7 @@ const { chromium } = require('playwright');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const db = require('../lib/claim-database');
 const lifecycle = require('../lib/step3/submission-lifecycle');
 const worker = require('../scripts/submit-claims');
@@ -575,6 +576,30 @@ async function runMockPortalTests(sectionScope) {
   }
 }
 
+// The existing Windows mock step used about 250s of its 300s CI budget.
+// Run the additional group independently, not by extending that gate or
+// shortening timeouts. Separate processes own separate mock origins,
+// Chromium instances and temporary databases; both exits are required.
+function runActionContextChild() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [__filename, '--action-context'], { stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Mock portal action-context group exited with ${signal || code}.`));
+    });
+  });
+}
+
+async function runRetainedMockGroups() {
+  if (!process.argv.includes('--peer-scope')) {
+    if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
+    await runMockPortalTests(true);
+  }
+  if (!process.argv.includes('--section-scope')) await runMockPortalTests('peer');
+  if (!process.argv.includes('--peer-scope') && !process.argv.includes('--section-scope')) await runMockPortalTests('ancillary');
+}
+
 (async () => {
   if (process.argv.includes('--action-context')) {
     await runMockPortalTests('action-context');
@@ -588,15 +613,13 @@ async function runMockPortalTests(sectionScope) {
     await runMockPortalTests('ancillary');
     return;
   }
-  if (!process.argv.includes('--peer-scope')) {
-    if (!process.argv.includes('--section-scope')) await runMockPortalTests(false);
-    await runMockPortalTests(true);
+  if (process.argv.includes('--peer-scope') || process.argv.includes('--section-scope')) {
+    await runRetainedMockGroups();
+    return;
   }
-  if (!process.argv.includes('--section-scope')) await runMockPortalTests('peer');
-  if (!process.argv.includes('--peer-scope') && !process.argv.includes('--section-scope')) {
-    await runMockPortalTests('ancillary');
-    await runMockPortalTests('action-context');
-  }
+  const results = await Promise.allSettled([runActionContextChild(), runRetainedMockGroups()]);
+  const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (failures.length) throw new AggregateError(failures, failures.map(error => error.stack || error.message).join('\n'));
 })().catch(error => {
   process.stderr.write(`${error.stack || error.message}\n`);
   process.exit(1);
